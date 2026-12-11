@@ -47,14 +47,28 @@ def cmd_ingest_baseline(args: argparse.Namespace) -> int:
 
 
 def cmd_ingest_sync(args: argparse.Namespace) -> int:
+    """Stage the next reference point without advancing authoritative state.
+
+    Metadata must extend the recorded source chain by exactly one sequence.
+    During cutover only a sync captured after recorded shutdown is accepted;
+    ingestion invalidates any previous final-sync attestation.
+    """
     state = MigrationState.load(args.state)
+    if state.phase not in {"TESTED", "SYNCING", "CUTOVER_READY", "CUTOVER_IN_PROGRESS"}:
+        raise SafetyError(f"sync ingestion is not allowed from phase {state.phase}")
+    if state.phase == "CUTOVER_IN_PROGRESS" and not state.cutover.get("source_stopped_at_utc"):
+        raise SafetyError("record source shutdown before ingesting the final sync")
     payload = json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
     migration_id = payload.get("migration_id") or payload.get("MigrationId")
-    if migration_id and migration_id != state.migration_id:
+    if migration_id != state.migration_id:
         raise ValueError("sync metadata migration_id does not match state")
     sequence = int(payload.get("sequence") or payload.get("Sequence") or 0)
-    if sequence <= int(state.sync.get("sequence") or 0):
-        raise ValueError("pending sync sequence must be newer than authoritative sequence")
+    if sequence != int(state.sync.get("sequence") or 0) + 1:
+        raise ValueError("pending sync sequence must immediately follow authoritative sequence")
+    base_ref = (payload.get("base_reference_point_instance_id")
+                or payload.get("BaseReferencePointInstanceID") or payload.get("reference_from"))
+    if not base_ref or base_ref != state.sync.get("authoritative_reference_point"):
+        raise ValueError("sync base reference point does not match authoritative reference point")
     nested_new = payload.get("new_reference_point") or payload.get("NewReferencePoint") or {}
     new_ref = (
         payload.get("new_reference_point_instance_id")
@@ -65,10 +79,17 @@ def cmd_ingest_sync(args: argparse.Namespace) -> int:
     )
     if not new_ref:
         raise ValueError("sync metadata does not contain a new reference point")
+    if new_ref == base_ref:
+        raise ValueError("new reference point must differ from the base reference point")
+    if state.sync.get("pending_reference_point") and (
+        state.sync["pending_reference_point"] != new_ref or state.sync.get("pending_sequence") != sequence
+    ):
+        raise SafetyError("a different synchronization is already pending")
     state.sync["pending_reference_point"] = new_ref
     state.sync["pending_sequence"] = sequence
     state.sync["pending_bundle"] = str(args.input)
     state.validation["last_sync_verified"] = False
+    state.cutover["final_sync_completed_at_utc"] = None
     state.record_event("sync_pending", sequence=sequence, reference_point=new_ref, input=str(args.input))
     state.save(args.state)
     return 0
@@ -221,6 +242,21 @@ def cmd_apply_proxmox_delta(args: argparse.Namespace) -> int:
     volume = entry.get("volume")
     if not volume:
         raise ValueError("destination disk volume is missing")
+    # Never let a caller-selected disk index redirect another VM's delta. The
+    # source packer uses the stable destination disk index (disk0, disk1, ...).
+    meta = json.loads(Path(args.metadata).read_text(encoding="utf-8-sig"))
+    expected = {
+        "migration_id": state.migration_id,
+        "disk_id": entry.get("disk_id", f"disk{args.disk_index}"),
+        "sequence": state.sync.get("pending_sequence"),
+        "reference_from": state.sync.get("authoritative_reference_point"),
+        "reference_to": state.sync.get("pending_reference_point"),
+    }
+    for key, value in expected.items():
+        if value is None or meta.get(key) != value:
+            raise SafetyError(f"delta {key} does not match the pending migration/disk")
+    if entry.get("virtual_size") is not None and meta.get("virtual_size") != entry["virtual_size"]:
+        raise SafetyError("delta virtual size does not match the destination disk inventory")
     remote_script = Path(__file__).with_name("remote_apply_delta.py")
     output = _pve(args).apply_delta_to_volume(
         vmid=int(state.destination["proxmox_vmid"]),
@@ -242,15 +278,23 @@ def cmd_apply_proxmox_delta(args: argparse.Namespace) -> int:
 
 
 def cmd_register_sync(args: argparse.Namespace) -> int:
+    """Commit an operator-verified pending sync, preserving cutover phase.
+
+    --verified remains an explicit operator attestation of all disks and the
+    selected data path, not an automatic live application-health check.
+    """
     state = MigrationState.load(args.state)
     current = int(state.sync.get("sequence") or 0)
-    if args.sequence <= current:
-        raise ValueError(f"sync sequence must increase, current={current}")
+    if args.sequence != current + 1 or args.sequence != state.sync.get("pending_sequence"):
+        raise ValueError("sync sequence does not match the next pending synchronization")
     pending = state.sync.get("pending_reference_point")
-    if pending and pending != args.reference_point:
+    if not pending or pending != args.reference_point:
         raise ValueError("reference point does not match pending synchronization")
     if not args.verified:
         raise SafetyError("a synchronization cannot become authoritative without --verified")
+    final = state.phase == "CUTOVER_IN_PROGRESS"
+    if final and (not state.cutover.get("source_stopped_at_utc") or args.cutover_ready):
+        raise SafetyError("final sync requires recorded shutdown and cannot return to CUTOVER_READY")
     state.sync["sequence"] = int(args.sequence)
     state.sync["authoritative_reference_point"] = args.reference_point
     state.sync["pending_reference_point"] = None
@@ -259,7 +303,8 @@ def cmd_register_sync(args: argparse.Namespace) -> int:
     state.sync["last_successful_sync_utc"] = utc_now()
     state.sync["last_bundle"] = args.bundle
     state.validation["last_sync_verified"] = True
-    state.set_phase("SYNCING", reason=f"sync sequence {args.sequence} registered")
+    if not final:
+        state.set_phase("SYNCING", reason=f"sync sequence {args.sequence} registered")
     state.record_event("sync_committed", sequence=args.sequence, reference_point=args.reference_point)
     if args.cutover_ready:
         state.set_phase("CUTOVER_READY", reason="latest sync verified and selected for cutover")
@@ -294,6 +339,8 @@ def cmd_mark_source_stopped(args: argparse.Namespace) -> int:
     if args.confirm != state.source.get("vm_name"):
         raise SafetyError("--confirm must exactly match source VM name")
     state.cutover["source_stopped_at_utc"] = utc_now()
+    state.cutover["source_stop_sync_sequence"] = int(state.sync.get("sequence") or 0)
+    state.cutover["final_sync_completed_at_utc"] = None
     state.source["state"] = "Off"
     state.record_event("source_stopped_for_cutover")
     state.save(args.state)
@@ -302,10 +349,16 @@ def cmd_mark_source_stopped(args: argparse.Namespace) -> int:
 
 def cmd_mark_final_sync(args: argparse.Namespace) -> int:
     state = MigrationState.load(args.state)
+    if state.phase != "CUTOVER_IN_PROGRESS" or not state.cutover.get("authorized"):
+        raise SafetyError("final sync requires an authorized cutover in progress")
     if not state.cutover.get("source_stopped_at_utc"):
         raise SafetyError("final sync cannot be committed until the source is recorded stopped")
     if not args.verified:
         raise SafetyError("--verified is required for final sync")
+    stop_sequence = state.cutover.get("source_stop_sync_sequence")
+    if (stop_sequence is None or int(state.sync.get("sequence") or 0) <= stop_sequence
+            or state.sync.get("pending_reference_point") or not state.validation.get("last_sync_verified")):
+        raise SafetyError("register a verified post-shutdown sync before marking the final sync")
     state.cutover["final_sync_completed_at_utc"] = utc_now()
     state.validation["last_sync_verified"] = True
     state.record_event("final_sync_verified")
@@ -321,6 +374,8 @@ def cmd_activate_production(args: argparse.Namespace) -> int:
         raise SafetyError("source has not been recorded stopped")
     if not state.cutover.get("final_sync_completed_at_utc"):
         raise SafetyError("final synchronization has not been verified")
+    if state.sync.get("pending_reference_point") or not state.validation.get("last_sync_verified"):
+        raise SafetyError("a pending or unverified sync blocks production activation")
     pve = _pve(args)
     vmid = int(state.destination["proxmox_vmid"])
     pve.require_stopped(vmid)

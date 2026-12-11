@@ -59,7 +59,17 @@ Metadata contains:
 }
 ```
 
-The Linux writer validates the payload hash, range order/bounds, per-range hashes, writes with `pwrite`, and calls `fsync` before success.
+The shared Linux writer validates the complete payload hash, packed payload
+bounds, nonoverlapping logical ranges, and every per-range hash **before any
+destination write**. It checks actual target capacity, handles short `pwrite`
+results, calls `fsync`, and reads back each changed range to verify its hash.
+Unsorted metadata is paired with its own payload offsets before sorting.
+
+`remote_apply_delta.py` imports this same writer. Both files are transferred to
+the Proxmox work directory so local and remote validation cannot drift.
+Checksum validation is corruption detection, not authentication: use trusted
+source capture and transport. See the runbook for exclusive-access requirements
+and recovery from a partial write.
 
 ## Experimental boundary
 
