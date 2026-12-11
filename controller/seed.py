@@ -180,6 +180,7 @@ def seed_destination(
             slot = f"{disk_bus}{index}"
             pve.attach_disk(vmid, slot, volume)
             disk_map[str(index)] = {
+                "disk_id": f"disk{index}",
                 "source_path": disk.source_path,
                 "exported_path": str(disk.exported_path),
                 "volume": volume,

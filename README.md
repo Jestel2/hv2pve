@@ -211,6 +211,7 @@ Do all of this first on a disposable test VM.
 - [Live validation gates](docs/live-validation.md)
 - [Lab validation matrix](docs/lab-validation.md)
 - [Operational runbook](docs/runbook.md)
+- [Production readiness and 300-VM rollout](docs/production-readiness.md)
 
 ## Companion infrastructure
 

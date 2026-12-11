@@ -238,6 +238,10 @@ internal static class Program
                 payloadOffset += range.Length;
             }
             output.Flush(true);
+            // FileShare.None denies renaming this open file on Windows. Close
+            // the flushed payload before publishing it; using still handles
+            // every earlier failure path and repeated Dispose is harmless.
+            output.Dispose();
             File.Move(tempPayload, payloadPath, overwrite: true);
         }
         finally

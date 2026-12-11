@@ -105,7 +105,7 @@ else
     warn 'hv2pve repository' "$REPO_DIR is not deployed yet"
 fi
 
-ssh_args=(-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new)
+ssh_args=(-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes)
 if [ -f "$PVE_IDENTITY_FILE" ]; then
     ssh_args+=(-i "$PVE_IDENTITY_FILE")
     pass 'Proxmox SSH identity' "$PVE_IDENTITY_FILE"

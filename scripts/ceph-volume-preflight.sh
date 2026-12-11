@@ -37,7 +37,7 @@ esac
 ssh_args=(
   -o BatchMode=yes
   -o ConnectTimeout=10
-  -o StrictHostKeyChecking=accept-new
+  -o StrictHostKeyChecking=yes
 )
 if [ -f "$PVE_IDENTITY_FILE" ]; then
   ssh_args+=( -i "$PVE_IDENTITY_FILE" )

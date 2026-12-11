@@ -22,10 +22,17 @@ After source stop:
 
 - record the source stopped in controller state
 - create/capture the final sync
+- ingest its metadata, extending the authoritative chain by exactly one sequence
 - apply/verify final destination data
+- register the new verified sync (remaining in CUTOVER_IN_PROGRESS)
 - mark final sync verified
 
 Only then can production activation occur.
+
+The source-stop record captures the current sync sequence. An online sync from
+before shutdown cannot be reused as the final sync. Ingesting another pending
+sync invalidates a previous final-sync attestation and blocks activation until
+that newer sync is applied, committed, and marked final.
 
 ## Production activation
 

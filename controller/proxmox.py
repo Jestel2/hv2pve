@@ -18,13 +18,14 @@ class ProxmoxSSH:
     host: str
     user: str = "root"
     identity_file: str | None = None
-    strict_host_key_checking: str = "accept-new"
+    strict_host_key_checking: str = "yes"
 
     def _ssh_base(self) -> list[str]:
         argv = ["ssh"]
         if self.identity_file:
             argv += ["-i", self.identity_file]
         argv += ["-o", f"StrictHostKeyChecking={self.strict_host_key_checking}"]
+        argv += ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
         return argv
 
     def _ssh_argv(self, remote: list[str]) -> list[str]:
@@ -176,7 +177,7 @@ class ProxmoxSSH:
         argv = ["scp"]
         if self.identity_file:
             argv += ["-i", self.identity_file]
-        argv += ["-o", f"StrictHostKeyChecking={self.strict_host_key_checking}", source, target]
+        argv += ["-o", f"StrictHostKeyChecking={self.strict_host_key_checking}", "-o", "BatchMode=yes", source, target]
         run(argv, timeout=24 * 3600)
 
     def _rbd_map_script(self, volume: str) -> str:
@@ -229,17 +230,33 @@ printf 'CREATED\\t%s\\n' "$DEVICE"
         work_root: str = "/var/lib/vz/hv2pve-delta",
     ) -> str:
         self.require_stopped(vmid)
+        attached = {
+            value.split(",", 1)[0] for key, value in self.config(vmid).items()
+            if re.fullmatch(r"(?:scsi|sata|virtio|ide)\d+", key)
+        }
+        if volume.split(",", 1)[0] not in attached:
+            raise ValueError(f"delta volume {volume} is not attached to VM {vmid}")
         remote_dir = f"{work_root.rstrip('/')}/{vmid}"
         self.mkdir(remote_dir)
         remote_meta = f"{remote_dir}/delta.json"
         remote_payload = f"{remote_dir}/delta.bin"
         remote_script = f"{remote_dir}/remote_apply_delta.py"
+        remote_writer = f"{remote_dir}/delta.py"
         self.copy_to_host(metadata_path, remote_meta)
         self.copy_to_host(payload_path, remote_payload)
         self.copy_to_host(remote_script_path, remote_script)
+        self.copy_to_host(Path(remote_script_path).with_name("delta.py"), remote_writer)
 
         device, created_mapping = self.map_volume(volume)
         try:
+            # A transfer can take hours. Check again immediately before writes.
+            self.require_stopped(vmid)
+            attached = {
+                value.split(",", 1)[0] for key, value in self.config(vmid).items()
+                if re.fullmatch(r"(?:scsi|sata|virtio|ide)\d+", key)
+            }
+            if volume.split(",", 1)[0] not in attached:
+                raise ValueError(f"delta volume {volume} is no longer attached to VM {vmid}")
             return self.command(
                 ["python3", remote_script, "--metadata", remote_meta, "--payload", remote_payload, "--target", device],
                 timeout=24 * 3600,
@@ -253,3 +270,4 @@ printf 'CREATED\\t%s\\n' "$DEVICE"
             self.remove(remote_meta)
             self.remove(remote_payload)
             self.remove(remote_script)
+            self.remove(remote_writer)
