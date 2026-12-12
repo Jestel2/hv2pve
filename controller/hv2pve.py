@@ -13,6 +13,7 @@ from proxmox import ProxmoxSSH
 from safety import SafetyError, require_cutover_ready, require_isolated_test
 from seed import seed_destination
 from state import MigrationState, utc_now
+from guests import PROFILES, CHECKS, guest_plan, profile_catalog
 
 
 def _write_json(value: object) -> None:
@@ -135,6 +136,17 @@ def cmd_seed_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_guest_plan(args: argparse.Namespace) -> int:
+    source = MigrationState.load(args.state).source if args.state else {}
+    _write_json(guest_plan(args.profile, source, set(args.confirm_guest_check)))
+    return 0
+
+
+def cmd_guest_profiles(args: argparse.Namespace) -> int:
+    _write_json(profile_catalog())
+    return 0
+
+
 def cmd_seed(args: argparse.Namespace) -> int:
     state = MigrationState.load(args.state)
     if state.phase != "BASELINE_READY":
@@ -148,6 +160,8 @@ def cmd_seed(args: argparse.Namespace) -> int:
         export_root=args.export_root,
         vmid=args.vmid,
         guest_os=args.guest_os,
+        guest_profile=args.guest_profile,
+        confirmed_guest_checks=set(args.confirm_guest_check),
         cleanup_on_failure=not args.keep_failed_vm,
     )
     state.destination.update(result)
@@ -498,6 +512,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p = sub.add_parser("guest-profiles", help="List target guests and qualification boundaries")
+    p.set_defaults(func=cmd_guest_profiles)
+    p = sub.add_parser("guest-plan", help="Read-only guest-specific preparation plan")
+    p.add_argument("--profile", required=True, choices=list(PROFILES))
+    p.add_argument("--state")
+    p.add_argument("--confirm-guest-check", choices=CHECKS, action="append", default=[])
+    p.set_defaults(func=cmd_guest_plan)
+
     p = sub.add_parser("init")
     p.add_argument("--hyperv-host", required=True)
     p.add_argument("--vm-name", required=True)
@@ -537,6 +559,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--export-root")
     p.add_argument("--vmid", type=int)
     p.add_argument("--guest-os", choices=["auto", "windows", "linux", "unknown"], default="auto")
+    p.add_argument("--guest-profile", choices=list(PROFILES))
+    p.add_argument("--confirm-guest-check", choices=CHECKS, action="append", default=[])
     p.add_argument("--keep-failed-vm", action="store_true")
     add_pve_args(p)
     p.set_defaults(func=cmd_seed)
