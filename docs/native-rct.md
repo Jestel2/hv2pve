@@ -20,6 +20,15 @@ Hv2Pve.Rct pack   --source-raw \\.\PhysicalDriveN ...
 
 ## WMI versus native range validation
 
+Version-2 metadata/query opens use access mask NONE and keep the backing file
+read-only. `info` sets GetInfoOnly; `query` clears it to obtain a query-capable
+handle. In the Server 2022 nested lab, the legacy GET_INFO mask returned Win32
+error 87; an information-only handle returned access denied from the range API.
+The corrected calls built and read both metadata and changed ranges from the
+same VHDX. Attachment and point-in-time payload correctness require separate
+validation. Recovery-checkpoint creation initialized tracking and generated a
+real RCT ID; disabled tracking and an empty ID are not a usable baseline.
+
 Before the native data plane is trusted for migration, compare it with Hyper-V's WMI `GetVirtualDiskChanges` result for the same disk and RCT ID:
 
 ```powershell
