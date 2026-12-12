@@ -13,9 +13,6 @@ internal static class Program
     private const uint ErrorSuccess = 0;
     private const uint ErrorMoreData = 234;
     private const uint VirtualDiskAccessNone = 0x00000000;
-    private const uint VirtualDiskAccessAttachRo = 0x00010000;
-    private const uint VirtualDiskAccessDetach = 0x00040000;
-    private const uint VirtualDiskAccessGetInfo = 0x00080000;
     private const uint OpenVirtualDiskFlagNone = 0;
     private const uint AttachVirtualDiskFlagReadOnly = 0x1;
     private const uint AttachVirtualDiskFlagNoDriveLetter = 0x2;
@@ -57,6 +54,7 @@ internal static class Program
                 "query" => RunQuery(options),
                 "attach" => RunAttach(options),
                 "detach" => RunDetach(options),
+                "hash" => RunHash(options),
                 "pack" => RunPack(options),
                 _ => throw new ArgumentException($"Unknown command: {command}"),
             };
@@ -71,7 +69,7 @@ internal static class Program
     private static int RunInfo(Dictionary<string, string> options)
     {
         var disk = Require(options, "disk");
-        using var handle = OpenDisk(disk, VirtualDiskAccessGetInfo, readOnly: true, getInfoOnly: true);
+        using var handle = OpenDisk(disk, readOnly: true, getInfoOnly: true);
         var size = GetDiskSize(handle);
         var tracking = GetChangeTrackingState(handle);
         var result = new
@@ -99,7 +97,7 @@ internal static class Program
         // GetInfoOnly handle can read metadata but returned access denied for
         // changed-range queries. Keep the backing file read-only while opening
         // the full handle needed by the RCT API.
-        using var handle = OpenDisk(disk, VirtualDiskAccessGetInfo, readOnly: true, getInfoOnly: false);
+        using var handle = OpenDisk(disk, readOnly: true, getInfoOnly: false);
         var size = GetDiskSize(handle);
         var ranges = QueryChangedRanges(handle, rctId, size.VirtualSize);
         ValidateRanges(ranges, size.VirtualSize);
@@ -121,7 +119,6 @@ internal static class Program
         var disk = Require(options, "disk");
         using var handle = OpenDisk(
             disk,
-            VirtualDiskAccessAttachRo | VirtualDiskAccessGetInfo,
             readOnly: true,
             getInfoOnly: false);
 
@@ -134,15 +131,28 @@ internal static class Program
                     AttachVirtualDiskFlagNoDriveLetter |
                     AttachVirtualDiskFlagPermanentLifetime;
         CheckWin32(Native.AttachVirtualDisk(handle, IntPtr.Zero, flags, 0, ref parameters, IntPtr.Zero), "AttachVirtualDisk");
-        var physicalPath = GetPhysicalPath(handle);
-        Console.WriteLine(physicalPath);
+        try
+        {
+            Console.WriteLine(GetPhysicalPath(handle));
+        }
+        catch (Exception pathError)
+        {
+            // A permanent attachment survives handle disposal. If obtaining
+            // its physical path fails, remove the attachment we just created
+            // rather than leaving an unreachable mapping behind.
+            var detachResult = Native.DetachVirtualDisk(handle, DetachVirtualDiskFlagNone, 0);
+            if (detachResult != ErrorSuccess)
+                throw new AggregateException(pathError, new Win32Exception(
+                    checked((int)detachResult), "Attachment cleanup failed after physical-path lookup"));
+            throw;
+        }
         return 0;
     }
 
     private static int RunDetach(Dictionary<string, string> options)
     {
         var disk = Require(options, "disk");
-        using var handle = OpenDisk(disk, VirtualDiskAccessDetach, readOnly: true, getInfoOnly: false);
+        using var handle = OpenDisk(disk, readOnly: true, getInfoOnly: false);
         CheckWin32(Native.DetachVirtualDisk(handle, DetachVirtualDiskFlagNone, 0), "DetachVirtualDisk");
         return 0;
     }
@@ -175,6 +185,45 @@ internal static class Program
         WriteJsonAtomic(metadataPath, metadata);
         Console.WriteLine(metadataPath);
         return 0;
+    }
+
+    private static int RunHash(Dictionary<string, string> options)
+    {
+        var sourceRaw = Require(options, "source-raw");
+        if (!ulong.TryParse(Require(options, "virtual-size"), out var virtualSize)
+            || virtualSize == 0 || virtualSize > long.MaxValue)
+            throw new ArgumentException("--virtual-size must be a positive disk length <= Int64.MaxValue");
+
+        // Hash exactly the logical disk length attested by the VHD API. A raw
+        // physical-device stream does not provide an ordinary file EOF; never
+        // infer size from container bytes or continue reading past that length.
+        // The caller owns the read-only attachment and frozen-view validation.
+        using var input = new FileStream(sourceRaw, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete, 1024 * 1024, FileOptions.SequentialScan);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = ArrayPool<byte>.Shared.Rent(1024 * 1024);
+        try
+        {
+            var remaining = virtualSize;
+            while (remaining != 0)
+            {
+                var count = input.Read(buffer, 0, checked((int)Math.Min((ulong)buffer.Length, remaining)));
+                if (count == 0) throw new EndOfStreamException("Raw disk ended before its attested virtual size");
+                hash.AppendData(buffer, 0, count);
+                remaining -= (ulong)count;
+            }
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                source_raw = sourceRaw,
+                virtual_size = virtualSize,
+                sha256 = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant(),
+            }, JsonOptions));
+            return 0;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private static DeltaMetadata PackRanges(
@@ -327,7 +376,7 @@ internal static class Program
         }
     }
 
-    private static SafeFileHandle OpenDisk(string path, uint access, bool readOnly, bool getInfoOnly)
+    private static SafeFileHandle OpenDisk(string path, bool readOnly, bool getInfoOnly)
     {
         var storageType = new VirtualStorageType
         {
@@ -341,14 +390,10 @@ internal static class Program
             ReadOnly = readOnly,
             ResiliencyGuid = Guid.Empty,
         };
-        // For version-2 metadata/query handles, request access through the
-        // GetInfoOnly/ReadOnly fields rather than the legacy GET_INFO mask.
-        // Passing that mask returned ERROR_INVALID_PARAMETER on Server 2022;
-        // NONE successfully opened the same live VHDX for metadata inspection.
-        // Keep the existing attachment/detachment path separate: this lab
-        // verification covers the read-only info and query callers.
-        var accessMask = access == VirtualDiskAccessGetInfo ? VirtualDiskAccessNone : access;
-        var rc = Native.OpenVirtualDisk(ref storageType, path, accessMask, OpenVirtualDiskFlagNone, ref parameters, out var handle);
+        // Version-2 access is governed by GetInfoOnly/ReadOnly. Combining it
+        // with legacy access masks returned error 87. NONE was verified for
+        // metadata, query, read-only attachment and detachment on Server 2022.
+        var rc = Native.OpenVirtualDisk(ref storageType, path, VirtualDiskAccessNone, OpenVirtualDiskFlagNone, ref parameters, out var handle);
         CheckWin32(rc, "OpenVirtualDisk");
         return handle;
     }
@@ -475,6 +520,7 @@ Hv2Pve.Rct
   query  --disk PATH --rct-id ID --output ranges.json
   attach --disk PATH
   detach --disk PATH
+  hash   --source-raw \\.\PhysicalDriveN --virtual-size BYTES
   pack   --source-raw \\.\PhysicalDriveN --ranges ranges.json --payload delta.bin --metadata delta.json
          --migration-id ID --disk-id ID --sequence N --reference-from ID --reference-to ID
 """);
