@@ -1,0 +1,68 @@
+# Migration UI preview and portability
+
+The Svelte interface is a read-only preview. It displays saved rehearsal receipts,
+not live progress or executable migration controls. There is no production deployment.
+
+## Local start
+
+From the repository root:
+
+```bash
+cd ui
+npm ci
+npm run check
+npm run build
+cd ..
+python3 controller/ui_server.py
+```
+
+Open `http://127.0.0.1:8090`. Without a receipt the interface shows environment
+setup. Add `?demo=1` to explicitly explore the dated nested-lab receipt. The built
+`ui/dist/index.html` is also a standalone offline demo, with no external assets.
+
+Run `npx playwright install chromium` once, then `npm test` from `ui` for browser
+checks. An existing Chromium executable can be selected with `HV2PVE_CHROMIUM`.
+CI builds the preview, tests the interactions and publishes HTML/screenshots as artifacts.
+
+To display another environment's supported verified rehearsal receipt, supply
+`--receipt /path/to/sanitized-ui-receipt.json` or `HV2PVE_UI_RECEIPT`.
+`ui/src/demo.json` documents the initial receipt shape. Host names, VM IDs,
+networks, storage and observation time belong in that receipt, not UI components.
+The initial adapter accepts only verified, source-running, non-production
+rehearsals. It returns 503 for missing or unsupported evidence. It does not read
+or modify migration state, refresh remote hosts, or connect to the engine.
+
+Queue expansion, searching, filtering, detail tabs, capture selection, infrastructure
+navigation and JSON receipt export work locally. Production qualification gates
+remain visible. The Python server binds to loopback; remote access needs a separate
+authenticated TLS deployment. No credentials belong in a browser receipt.
+
+## Environment contract
+
+HV2PVE targets a Linux appliance, supported Windows Hyper-V sources and Proxmox
+destinations. Environment agnostic means configurable placement within that
+platform contract, not support for every hypervisor or guest operating system.
+
+The controller takes host, identity, storage and network values through CLI
+arguments. `config/config.example.yaml` is a reference template; the controller
+does **not** currently load it automatically. Until a unified setup flow exists,
+operators must pass the matching CLI arguments and run the existing appliance,
+source and isolated-network preflight checks.
+
+Fresh environment requirements:
+
+- Linux appliance prerequisites and sufficient staging capacity.
+- Source Windows permissions and supported Hyper-V/RCT capability.
+- Trusted Proxmox SSH identity and appropriate destination permissions.
+- Explicit destination storage, VM allocation and isolated test network.
+- Separate source production network mapping, guest conversion requirements
+  and controlled cutover authorization.
+
+Secrets stay in the environment's managed credential system. Runtime paths or
+credential references are configurable; never bake passwords or private keys into
+the UI, image, repository, configuration examples or receipts.
+
+The nested lab proves one single-disk Linux workload. Application consistency,
+other guests/multiple disks, unattended controller authority and locking, resumable
+transport, interrupted writes, production cutover/rollback and fleet scale remain
+unqualified. A portable start script is not proof of migration readiness.
