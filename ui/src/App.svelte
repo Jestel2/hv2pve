@@ -1,6 +1,9 @@
 <script lang="ts">
   import demo from './demo.json';
   import GuestSupport from './GuestSupport.svelte';
+  import Workbench from './Workbench.svelte';
+  import type { WorkspaceData } from './workspace-types';
+  let workspace = $state<WorkspaceData | null>(null);
   import { onMount } from 'svelte';
   let snapshot = $state<typeof demo | null>(null);
   let loadError = $state('');
@@ -16,6 +19,7 @@
   const demoMode = location.protocol === 'file:' || new URLSearchParams(location.search).get('demo') === '1';
   onMount(async () => {
     if (demoMode) { snapshot = demo; selectedCapture = demo.validation.captures.length - 1; return; }
+    try { const response=await fetch('/api/workspace'); if(response.ok) workspace=await response.json(); } catch {}
     try {
       const response = await fetch('/api/snapshot');
       if (!response.ok) throw new Error('No environment receipt is available.');
@@ -48,19 +52,20 @@
 <div class="shell">
   <aside class="sidebar">
     <button class="brand" onclick={() => view = 'Migrations'} aria-label="HV2PVE home"><span class="brand-symbol">H<span>→</span>P</span><span>HV2PVE</span></button>
-    <div class="workspace"><span class="workspace-icon">N</span><div>{snapshot?.environment.name ?? 'Environment'}<small>{snapshot?.environment.description ?? 'Not configured'}</small></div><span class="chevron">⌄</span></div>
+    <div class="workspace"><span class="workspace-icon">N</span><div>{workspace?.environment.name || snapshot?.environment.name || 'Environment'}<small>{workspace?.environment.description || snapshot?.environment.description || 'Not configured'}</small></div><span class="chevron">⌄</span></div>
     <nav aria-label="Main navigation">
-      {#each [['Migrations', '⇄'], ['Infrastructure', '▤'], ['Validation', '✓']] as [label, icon]}
-        <button class:active={view === label} onclick={() => { view = label; query = ''; }} aria-current={view === label ? 'page' : undefined}><span class="nav-icon" aria-hidden="true">{icon}</span>{label}{#if label === 'Migrations'}<span class="count" aria-hidden="true">1</span>{/if}</button>
+      {#each [['Migrations', '⇄'], ['Infrastructure', '▤'], ['Validation', '✓'], ['Environment', '⚙']].filter(([label]) => label !== 'Environment' || workspace) as [label, icon]}
+        <button class:active={view === label} onclick={() => { view = label; query = ''; }} aria-current={view === label ? 'page' : undefined}><span class="nav-icon" aria-hidden="true">{icon}</span>{label}{#if label === 'Migrations'}<span class="count" aria-hidden="true">{workspace?.migrations.length ?? 1}</span>{/if}</button>
       {/each}
     </nav>
-    <div class="sidebar-bottom"><span class="small-dot"></span>Read-only preview<small>Migration controls are unavailable</small></div>
+    <div class="sidebar-bottom"><span class="small-dot"></span>{workspace ? 'Controller workspace' : 'Read-only preview'}<small>{workspace ? 'Local records · execution unavailable' : 'Migration controls are unavailable'}</small></div>
   </aside>
 
   <div class="body">
-    <header class="topbar"><span>Workspace <span class="slash">/</span> <strong>{view}</strong></span><div class="topbar-actions"><span class="snapshot-label"><span class="small-dot"></span>{snapshot ? (demoMode ? 'Demo · verified snapshot' : 'Saved receipt') : 'Not connected'}</span><button class="theme-toggle" role="switch" aria-label="Dark mode" aria-checked={darkMode} title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'} onclick={toggleTheme}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{#if darkMode}<path d="M20.5 13.2A8.5 8.5 0 0 1 10.8 3.5 8.5 8.5 0 1 0 20.5 13.2Z" />{:else}<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />{/if}</svg><span>{darkMode ? 'Dark' : 'Light'}</span></button></div></header>
+    <header class="topbar"><span>Workspace <span class="slash">/</span> <strong>{view}</strong></span><div class="topbar-actions"><span class="snapshot-label"><span class="small-dot"></span>{workspace ? 'Controller workspace' : snapshot ? (demoMode ? 'Demo · verified snapshot' : 'Saved receipt') : 'Not connected'}</span><button class="theme-toggle" role="switch" aria-label="Dark mode" aria-checked={darkMode} title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'} onclick={toggleTheme}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{#if darkMode}<path d="M20.5 13.2A8.5 8.5 0 0 1 10.8 3.5 8.5 8.5 0 1 0 20.5 13.2Z" />{:else}<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />{/if}</svg><span>{darkMode ? 'Dark' : 'Light'}</span></button></div></header>
     <main>
-      <div class="page-heading"><div><div class="eyebrow">HYPER-V → PROXMOX</div><h1>{view}</h1><p>{view === 'Migrations' ? 'A clear path from source to verified destination.' : view === 'Infrastructure' ? 'The existing lab, with each system in its place.' : 'Evidence first. Production readiness comes next.'}</p></div><button class="secondary export" disabled={!snapshot} onclick={downloadReceipt}><span>↓</span> Export receipt</button></div>
+      <div class="page-heading"><div><div class="eyebrow">HYPER-V → PROXMOX</div><h1>{view}</h1><p>{view === 'Migrations' ? 'A clear path from source to verified destination.' : view === 'Infrastructure' ? 'Observed source and destination systems.' : view === 'Environment' ? 'Configure source, storage and isolated networks.' : 'Evidence first. Production readiness comes next.'}</p></div><button class="secondary export" disabled={!snapshot} onclick={downloadReceipt}><span>↓</span> Export receipt</button></div>
+      {#if workspace}<Workbench data={workspace} {view} onupdate={value => workspace=value} onnavigate={value => view=value} />{:else}
       {#if snapshot}
       <div class="snapshot-note"><span>Lab observation</span><span>{checked} UTC <span class="note-divider">·</span> Saved evidence; no live polling</span></div>
 
@@ -92,7 +97,8 @@
         <section class="validation-page"><div class="validation-banner"><span class="check-icon">✓</span><div><h2>Native RCT rehearsal passed</h2><p>{captures.length} captures. {captures.length} full-disk matches. One isolated guest.</p></div></div><GuestSupport /><div class="readiness"><h3>Qualification still required</h3>{#each gates as [title, description]}<div class="gate"><span class="gate-icon">—</span><div><strong>{title}</strong><p>{description}</p></div><span class="subtle">Pending</span></div>{/each}</div></section>
       {/if}
       {:else}<section class="setup-empty"><div class="eyebrow">ENVIRONMENT SETUP</div><h2>Bring your own environment</h2><p>{loadError || "Loading environment receipt…"}</p><p>Configure source hosts, Proxmox storage and isolated networks in the appliance configuration. This read-only interface displays saved evidence; execution is not connected yet.</p><a class="secondary" href="?demo=1">Explore verified lab demo →</a></section><GuestSupport />{/if}
-      <footer class="page-footer"><span>HV2PVE <span class="note-divider">/</span> Migration workspace</span><span>Read-only · No production cutover</span></footer>
+      {/if}
+      <footer class="page-footer"><span>HV2PVE <span class="note-divider">/</span> Migration workspace</span><span>{workspace ? "Controller records · Execution unavailable" : "Read-only · No production cutover"}</span></footer>
     </main>
   </div>
 </div>
