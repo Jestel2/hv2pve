@@ -48,6 +48,8 @@ class Handler(SimpleHTTPRequestHandler):
                 if not isinstance(payload["migration"].get(key), (int, float)) or payload["migration"][key] <= 0:
                     raise ValueError("Invalid migration resources")
             validation = payload["validation"]
+            if validation.get("mode") != "native-rct":
+                raise ValueError("Unsupported capture mode")
             # This initial view supports only the verified rehearsal contract.
             # Reject other states instead of drawing a misleading success view.
             for key in ("all_full_digests_match", "latest_isolated_boot_verified",
