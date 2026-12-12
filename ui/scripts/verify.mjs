@@ -55,6 +55,9 @@ try {
   await page.getByRole('heading', { name: 'hv2pve-hv01', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Validation', exact: true }).click();
   await page.getByRole('heading', { name: 'Native RCT rehearsal passed' }).waitFor();
+  await page.getByText('Windows 11', { exact: true }).click();
+  assert.equal(await page.getByText('A new destination TPM 2.0 does not preserve source TPM-sealed keys.', { exact: true }).count(), 1);
+  assert.equal((await (await fetch('http://127.0.0.1:18090/api/guest-profiles')).json()).length, 4);
   await page.getByRole('button', { name: /Migrations/ }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: '../artifacts/ui/mobile.png', fullPage: true });
