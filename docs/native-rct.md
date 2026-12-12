@@ -9,6 +9,7 @@ Hv2Pve.Rct info   --disk disk.vhdx
 Hv2Pve.Rct query  --disk disk.vhdx --rct-id ID --output ranges.json
 Hv2Pve.Rct attach --disk frozen.vhdx
 Hv2Pve.Rct detach --disk frozen.vhdx
+Hv2Pve.Rct hash   --source-raw \\.\PhysicalDriveN --virtual-size BYTES
 Hv2Pve.Rct pack   --source-raw \\.\PhysicalDriveN ...
 ```
 
@@ -18,15 +19,41 @@ Hv2Pve.Rct pack   --source-raw \\.\PhysicalDriveN ...
 
 `pack` reads from the `\\.\PhysicalDriveN` object created by a read-only/no-drive-letter virtual disk attachment. Each logical range gets its own SHA-256 and the complete payload gets a SHA-256.
 
+`hash` reads exactly the attested logical disk length and rejects premature EOF.
+Its full-disk digest can be compared with the stopped destination before boot,
+independently of the per-range checksums. It does not hash VHDX container bytes.
+
+## Recovery checkpoint capture
+
+`hyperv/scripts/native-delta.ps1` captures before checkpoint conversion. Its
+`RecoverySnapshotInstanceID` defaults to `ReferenceTo`, and must identify an
+existing recovery checkpoint for the same VM as the RCT base. The current
+entry point explicitly supports one disk and rejects ambiguous/multi-disk
+snapshots. `FrozenDiskPath` must be that checkpoint's associated disk path and
+must differ from the active VM disk path.
+
+Capture verifies a sealed RCT ID before reading, queries native ranges, attaches
+the frozen disk read-only without a drive letter, packs logical bytes, and
+hashes the entire logical disk. It rechecks the sealed ID/checkpoint ownership
+and detaches before publishing payload then metadata. Failures retain diagnostic
+files under `.capture` without publishing a usable final metadata file. Existing
+output directories are refused before another capture.
+
+Final metadata includes `frozen_capture`: checkpoint/VM identity, disk path,
+target RCT ID, logical size and full-disk SHA256. After capture, convert that
+same checkpoint and require its returned RCT identity to match this record
+before destination application or reference advancement.
+
 ## WMI versus native range validation
 
-Version-2 metadata/query opens use access mask NONE and keep the backing file
+Version-2 opens use access mask NONE and keep the backing file
 read-only. `info` sets GetInfoOnly; `query` clears it to obtain a query-capable
 handle. In the Server 2022 nested lab, the legacy GET_INFO mask returned Win32
 error 87; an information-only handle returned access denied from the range API.
-The corrected calls built and read both metadata and changed ranges from the
-same VHDX. Attachment and point-in-time payload correctness require separate
-validation. Recovery-checkpoint creation initialized tracking and generated a
+The corrected calls also passed read-only attachment, logical-byte packing and
+detachment in the Server 2022 lab. Point-in-time payload correctness still
+requires the paired capture/destination validation described above.
+Recovery-checkpoint creation initialized tracking and generated a
 real RCT ID; disabled tracking and an empty ID are not a usable baseline.
 
 Before the native data plane is trusted for migration, compare it with Hyper-V's WMI `GetVirtualDiskChanges` result for the same disk and RCT ID:
@@ -82,4 +109,7 @@ and recovery from a partial write.
 
 ## Experimental boundary
 
-The Windows API helper compiles in CI, but the exact pairing between an RCT reference point and the frozen disk image supplied to `native-delta.ps1` must be proven on the target Hyper-V versions. The helper therefore requires an explicit `FrozenDiskPath`; it does not guess that the live VM's VHDX is safe to read as a point-in-time backup.
+The Windows helper builds in CI, including prefix/truncation/size contract
+tests for its logical-disk digest. Live checkpoint binding, physical attachment,
+payload reads and destination equality must still be proven on the intended
+Hyper-V versions; CI compilation does not qualify those provider operations.
