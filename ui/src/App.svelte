@@ -5,11 +5,12 @@
   let loadError = $state('');
   const demoMode = location.protocol === 'file:' || new URLSearchParams(location.search).get('demo') === '1';
   onMount(async () => {
-    if (demoMode) { snapshot = demo; return; }
+    if (demoMode) { snapshot = demo; selectedCapture = demo.validation.captures.length - 1; return; }
     try {
       const response = await fetch('/api/snapshot');
       if (!response.ok) throw new Error('No environment receipt is available.');
       snapshot = await response.json();
+      selectedCapture = (snapshot?.validation.captures.length ?? 1) - 1;
     } catch { loadError = 'Connect an environment receipt to view verified migration evidence.'; }
   });
   // This embedded receipt is a dated observation. View state never controls the engine.
@@ -17,7 +18,7 @@
   let tab = $state('Overview');
   let query = $state('');
   let filter = $state('All migrations');
-  let selectedCapture = $state(2);
+  let selectedCapture = $state(0);
   let showDetails = $state(true);
   let captures = $derived(snapshot?.validation.captures ?? []);
   let checked = $derived(new Date(snapshot?.checked_at ?? 0).toLocaleString('en-GB', { timeZone: 'UTC', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }));
