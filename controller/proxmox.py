@@ -118,6 +118,11 @@ class ProxmoxSSH:
         nic_model: str = "e1000",
         efi_storage: str | None = None,
     ) -> None:
+        # Validate before qm create so a missing EFI store cannot strand a VM.
+        if generation not in {1, 2}:
+            raise ValueError("generation must be 1 or 2")
+        if generation == 2 and not efi_storage:
+            raise ValueError("generation 2 destination requires efi_storage")
         if generation == 2:
             machine = "q35"
             bios = "ovmf"
@@ -151,6 +156,10 @@ class ProxmoxSSH:
 
     def attach_disk(self, vmid: int, slot: str, volume: str) -> None:
         self.command(["qm", "set", str(vmid), f"--{slot}", volume])
+
+    def add_tpm2(self, vmid: int, storage: str) -> None:
+        """Allocate a new TPM, not a copy of source TPM-sealed material."""
+        self.command(["qm", "set", str(vmid), "--tpmstate0", f"{storage}:0,version=v2.0"])
 
     def set_boot_order(self, vmid: int, slot: str) -> None:
         self.command(["qm", "set", str(vmid), "--boot", f"order={slot}"])
