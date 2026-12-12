@@ -50,6 +50,17 @@ def resolve_exported_disks(state: MigrationState, export_root: str | Path | None
     candidates = exported_disk_candidates(root)
     if not candidates:
         raise ValueError(f"no exported VHD/VHDX files found under {root}")
+    # Recovery backup exports may include an unchanged parent whose basename
+    # matches the source plus an AVHDX leaf containing the actual captured
+    # state. Selecting the parent would silently seed an older disk view.
+    # QEMU on the rehearsal host also rejects differencing VHDX images. Require
+    # a standalone export directory produced by Hyper-V chain conversion;
+    # retain the original backup chain separately for receipts and replay.
+    if any(p.suffix.lower() in {".avhd", ".avhdx"} for p in candidates):
+        raise ValueError(
+            "checkpoint chains must be flattened into standalone VHD/VHDX disks "
+            "before destination seeding; do not import a matching parent alone"
+        )
 
     resolved: list[ExportedDisk] = []
     used: set[Path] = set()
