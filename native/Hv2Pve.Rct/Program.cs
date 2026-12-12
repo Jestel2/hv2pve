@@ -95,7 +95,11 @@ internal static class Program
         var rctId = Require(options, "rct-id");
         var output = Require(options, "output");
 
-        using var handle = OpenDisk(disk, VirtualDiskAccessGetInfo, readOnly: true, getInfoOnly: true);
+        // QueryChangesVirtualDisk requires a query-capable handle. A version-2
+        // GetInfoOnly handle can read metadata but returned access denied for
+        // changed-range queries. Keep the backing file read-only while opening
+        // the full handle needed by the RCT API.
+        using var handle = OpenDisk(disk, VirtualDiskAccessGetInfo, readOnly: true, getInfoOnly: false);
         var size = GetDiskSize(handle);
         var ranges = QueryChangedRanges(handle, rctId, size.VirtualSize);
         ValidateRanges(ranges, size.VirtualSize);
@@ -337,7 +341,14 @@ internal static class Program
             ReadOnly = readOnly,
             ResiliencyGuid = Guid.Empty,
         };
-        var rc = Native.OpenVirtualDisk(ref storageType, path, access, OpenVirtualDiskFlagNone, ref parameters, out var handle);
+        // For version-2 metadata/query handles, request access through the
+        // GetInfoOnly/ReadOnly fields rather than the legacy GET_INFO mask.
+        // Passing that mask returned ERROR_INVALID_PARAMETER on Server 2022;
+        // NONE successfully opened the same live VHDX for metadata inspection.
+        // Keep the existing attachment/detachment path separate: this lab
+        // verification covers the read-only info and query callers.
+        var accessMask = access == VirtualDiskAccessGetInfo ? VirtualDiskAccessNone : access;
+        var rc = Native.OpenVirtualDisk(ref storageType, path, accessMask, OpenVirtualDiskFlagNone, ref parameters, out var handle);
         CheckWin32(rc, "OpenVirtualDisk");
         return handle;
     }
