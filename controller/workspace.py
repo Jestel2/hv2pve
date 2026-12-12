@@ -153,7 +153,7 @@ class Workspace:
             checks.append({"name": name, "passed": passed, "detail": detail})
         required = ("hyperv_host", "proxmox_host", "proxmox_node", "storage", "test_vnet", "production_vnet")
         check("Environment", all(environment.get(k) for k in required), "Configure source, destination, storage and both networks")
-        check("Network isolation", bool(environment.get("test_vnet")) and environment["test_vnet"] != environment.get("production_vnet"), "Test and production networks must differ")
+        check("Network isolation", bool(environment.get("test_vnet")) and bool(environment.get("production_vnet")) and environment["test_vnet"] != environment["production_vnet"], "Both test and production networks must be configured and differ")
         check("Source identity", any(s.get("id") == state.source.get("vm_id") and s.get("host") == state.source.get("computer_name") for s in inventory["sources"]), "Source must remain in the observed inventory")
         try:
             observed = datetime.fromisoformat(inventory.get("observed_at") or "")
