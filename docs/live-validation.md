@@ -16,6 +16,22 @@ chosen test environment. The support boundary alone does not establish the
 cause of a provider error. Keep exploratory results separate from production
 qualification, and continue requiring genuine RCT IDs and verified consistency.
 
+## Nested-lab result, 2026-12-12
+
+The Server 2022/QEMU nested lab produced genuine type-2 RCT points after
+recovery-checkpoint creation and conversion. A frozen full backup export
+completed, and the revised sync script exported a 38,797,312-byte differential
+AVHDX from the retained baseline point while the source stayed running.
+Native and WMI queries matched all 22 ranges (1,441,792 bytes) against one
+frozen disk view and RCT ID. Exact source hashes, PowerShell parsing and the
+native build were checked on the Windows host; 39 Python tests passed.
+
+This validates the crash-consistent source capture path for this disposable
+workload. Application-consistency requests still returned level 2; the revised
+module rejected that result and removed the new point. Destination application,
+isolated boot, controlled write receipts, cutover and rollback are separate
+gates. WMI-exported AVHDX files are not native delta bundles.
+
 ## Gate 0 - appliance
 
 On `hv2pve01`:
