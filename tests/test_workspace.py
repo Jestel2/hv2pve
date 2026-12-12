@@ -59,6 +59,13 @@ class WorkspaceTests(unittest.TestCase):
         self.workspace.save_environment({"name": "Environment", "proxmox_host": "target", "storage": "store"})
         self.assertEqual(Workspace(self.workspace.root, self.inventory).environment()["storage"], "store")
 
+    def test_missing_production_mapping_does_not_pass_network_check(self):
+        self.workspace.save_environment({"test_vnet": "isolated"})
+        record = self.workspace.create({"source_id": "source-1"})
+        report = self.workspace.preflight(record["id"])
+        network = next(c for c in report["checks"] if c["name"] == "Network isolation")
+        self.assertFalse(network["passed"])
+
     def test_paths_and_symlinked_state_are_rejected(self):
         with self.assertRaises(ValueError):
             self.workspace.state("../outside")
