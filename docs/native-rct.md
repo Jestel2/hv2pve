@@ -25,6 +25,14 @@ independently of the per-range checksums. It does not hash VHDX container bytes.
 
 ## Recovery checkpoint capture
 
+`hyperv/scripts/native-sync.ps1` performs the crash-consistent producer sequence:
+validate the same-VM/single-disk RCT base, create a recovery checkpoint, call
+native capture, convert that same checkpoint, and validate the returned disk/
+RCT identity. It writes a separate `reference.json` conversion receipt alongside
+the bundle. Failed jobs or captures retain the exact checkpoint for inspection;
+existing output directories and recovery checkpoints are rejected before a
+new capture. It never commits/destroys the base reference on the caller's behalf.
+
 `hyperv/scripts/native-delta.ps1` captures before checkpoint conversion. Its
 `RecoverySnapshotInstanceID` defaults to `ReferenceTo`, and must identify an
 existing recovery checkpoint for the same VM as the RCT base. The current
@@ -43,6 +51,11 @@ Final metadata includes `frozen_capture`: checkpoint/VM identity, disk path,
 target RCT ID, logical size and full-disk SHA256. After capture, convert that
 same checkpoint and require its returned RCT identity to match this record
 before destination application or reference advancement.
+
+`Get-VHD.Attached` can remain true because the frozen parent is still in a
+running Hyper-V VM's chain, even after the temporary native physical attachment
+is removed. Inspect OS disk mappings to verify native cleanup; do not dismount
+the source's parent merely because that flag remains true.
 
 ## WMI versus native range validation
 
