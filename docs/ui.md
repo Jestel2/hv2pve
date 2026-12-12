@@ -1,5 +1,27 @@
 # Migration UI preview and portability
 
+## Running nested-lab preview
+
+On 2026-12-12 the user authorized preview deployment on existing VM104 `hv2pve01`.
+The service was verified active/enabled and HTTP 200 at `http://10.20.60.5:8090/`.
+This is an intranet read-only preview, displaying the dated saved receipt. It does
+not expose credentials or execute migration operations. Guest compatibility is
+shown under Validation; the four requested profiles remain pending rehearsal.
+
+Portable service installation uses the prebuilt bundle:
+
+```bash
+sudo bash install/install-ui-preview.sh
+```
+
+It installs only UI/server files under `/opt/hv2pve-ui/releases`, points `current`
+at that release and enables `hv2pve-ui.service` as a sandboxed dynamic user. The
+default bind is loopback. Set `HV2PVE_UI_BIND` and `HV2PVE_UI_PORT` on first
+installation for environment placement. Explicit `HV2PVE_UI_DEMO_RECEIPT=1`
+installs the dated lab receipt. Existing `/etc/hv2pve-ui/runtime.env` is preserved
+and is authoritative on subsequent updates. It holds endpoint/receipt paths only.
+Migration controller files and credentials in `/opt/hv2pve` are unchanged.
+
 The Svelte interface is a read-only preview. It displays saved rehearsal receipts,
 not live progress or executable migration controls. There is no production deployment.
 
