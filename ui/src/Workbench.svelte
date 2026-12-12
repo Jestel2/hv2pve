@@ -1,0 +1,60 @@
+<script lang="ts">
+  import type { WorkspaceData, Environment, Preflight } from './workspace-types';
+  import profiles from './guest-profiles.json';
+  import GuestSupport from './GuestSupport.svelte';
+  let { data, view, onupdate, onnavigate }: { data: WorkspaceData; view: string; onupdate: (data: WorkspaceData) => void; onnavigate: (view: string) => void } = $props();
+  let query = $state('');
+  let creating = $state(false);
+  let sourceId = $state('');
+  let profile = $state('');
+  let selectedId = $state('');
+  let busy = $state(false);
+  let message = $state('');
+  let error = $state('');
+  let report = $state<Preflight | null>(null);
+  let form = $state<Environment>({name:'',description:'',hyperv_host:'',proxmox_host:'',proxmox_node:'',storage:'',test_vnet:'',production_vnet:''});
+  let editing = $state(false);
+  $effect(() => { if (!editing) form = { ...data.environment }; });
+  let rows = $derived(data.migrations.filter(m => `${m.name} ${m.host} ${m.phase}`.toLowerCase().includes(query.toLowerCase())));
+  let selected = $derived(data.migrations.find(m => m.id === selectedId));
+  const date = (value: string | null) => value ? new Date(value).toLocaleString('en-GB', {timeZone:'UTC',hour12:false}) + ' UTC' : 'No observation';
+  async function request(path: string, payload?: object) {
+    const response = await fetch(path, payload ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)} : undefined);
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Request failed');
+    return result;
+  }
+  async function refresh() {
+    onupdate(await request('/api/workspace'));
+  }
+  async function run(operation: () => Promise<void>) {
+    busy = true; error = ''; message = '';
+    try { await operation(); } catch (e) { error = e instanceof Error ? e.message : 'Request failed'; }
+    finally { busy = false; }
+  }
+</script>
+
+<div class="workbench">
+  <div class="workbench-toolbar"><span class="subtle">Inventory observed · {date(data.inventory.observed_at)}</span><button class="secondary" disabled={busy} onclick={() => run(async () => { await refresh(); message = 'Latest inventory observation and migration states loaded.'; })}>↻ Refresh data</button></div>
+  {#if error}<p class="workspace-error" role="alert">{error}</p>{/if}
+  {#if message}<p class="workspace-message" role="status">{message}</p>{/if}
+  {#if view === 'Environment'}
+    <section class="detail workspace-settings"><div class="section-heading"><h2>Environment settings</h2><span class="subtle">Non-secret configuration</span></div><p>Configure where migrations will run. Credentials remain managed on the appliance.</p>
+      <form onsubmit={(event) => { event.preventDefault(); run(async () => { await request('/api/environment',form); editing=false; await refresh(); message='Environment settings saved.'; }); }}>
+        <div class="settings-grid">{#each [['name','Workspace name'],['description','Description'],['hyperv_host','Hyper-V host'],['proxmox_host','Proxmox host'],['proxmox_node','Proxmox node'],['storage','Destination storage'],['test_vnet','Isolated test network'],['production_vnet','Production network']] as [key,label]}<label>{label}<input aria-label={label} value={form[key as keyof Environment]} oninput={(event) => { editing=true; form[key as keyof Environment]=event.currentTarget.value; }} placeholder={key === 'production_vnet' ? 'Set from the intended source network' : ''} /></label>{/each}</div>
+        <div class="form-footer"><span class="subtle">Test and production networks must differ.</span><button class="primary" disabled={busy}>Save settings</button></div>
+      </form>
+    </section>
+  {:else if view === 'Migrations'}
+    <div class="section-heading"><h2>Migration queue <span>{data.migrations.length}</span></h2><button class="primary" disabled={busy || !data.inventory.sources.length} onclick={() => {creating=!creating; error='';}}>+ New migration</button></div>
+    {#if creating}<section class="detail create-panel"><h2>Create migration</h2><p>Select an observed source. This creates a controller record; it does not touch the VM.</p><form onsubmit={(event) => {event.preventDefault(); run(async () => {const result=await request('/api/migrations',{source_id:sourceId,guest_profile:profile||null});selectedId=result.id;report=null;creating=false;await refresh();message='Migration created from observed inventory.';});}}><div class="settings-grid"><label>Source VM<select aria-label="Source VM" required bind:value={sourceId}><option value="">Select a source VM</option>{#each data.inventory.sources as source}<option value={source.id}>{source.name} · {source.host}</option>{/each}</select></label><label>Guest profile<select aria-label="Guest profile" bind:value={profile}><option value="">Automatic inspection / other guest</option>{#each profiles as p}<option value={p.id}>{p.name}</option>{/each}</select></label></div><div class="form-footer"><span class="subtle">Guest profile selection does not attest preparation.</span><button class="primary" disabled={busy}>Create migration record</button></div></form></section>{/if}
+    <div class="toolbar"><label class="search"><span aria-hidden="true">⌕</span><input aria-label="Search controller migrations" placeholder="Search migrations…" bind:value={query}/></label><a class="text-button" href="?demo=1">View lab evidence →</a></div>
+    <section class="queue" aria-label="Controller migration queue"><div class="queue-labels"><span>Virtual machine</span><span>Destination</span><span>Stage</span><span>Readiness</span></div>{#each rows as migration}<button class="queue-row" class:selected={selectedId === migration.id} onclick={() => {selectedId=selectedId === migration.id?'':migration.id;report=null;}}><span class="vm-cell"><span class="vm-icon">▱</span><span><strong>{migration.name}</strong><small>{migration.host} · {migration.disk_count} disk(s)</small></span></span><span class="destination">{migration.destination_vmid ? `VM ${migration.destination_vmid}` : 'Not allocated'}</span><span class="stage">{migration.phase.replaceAll('_',' ').toLowerCase()}</span><span class="subtle">{migration.validation.baseline_verified ? 'Baseline recorded' : 'Baseline pending'}</span></button>{:else}<div class="empty"><strong>{query ? 'No migrations match' : 'No migration records yet'}</strong><p>{query ? 'Try a different search.' : 'Create a record from the observed source inventory.'}</p></div>{/each}</section>
+    {#if selected}<section class="detail"><div class="detail-heading"><div><div class="eyebrow">CONTROLLER STATE</div><h2>{selected.name}</h2></div><button class="secondary" disabled={busy} onclick={() => run(async () => {report=await request(`/api/migrations/${selected!.id}/preflight`);})}>Inspect preflight</button></div><div class="workspace-state"><p>{selected.phase} <span class="note-divider">·</span> Updated {date(selected.updated_at)}</p><div class="state-facts"><span>{selected.processor_count} vCPU</span><span>{selected.memory_startup_bytes / 1073741824} GiB RAM</span><span>Generation {selected.generation}</span><span>{selected.guest_profile || 'Automatic guest inspection'}</span></div><p>No destination allocation or execution is performed from this workspace yet.</p>
+      {#if report}<div class="preflight-report"><h3>Preflight report</h3>{#each report.checks as check}<div class="gate"><span class:passed={check.passed} class="gate-icon">{check.passed?'✓':'—'}</span><div><strong>{check.name}</strong><p>{check.detail}</p></div><span class="subtle">{check.passed?'Passed':'Blocked'}</span></div>{/each}{#if report.guest_preparation}<h3 class="preparation-title">{report.guest_preparation.profile.name} preparation</h3>{#each report.guest_preparation.blockers as blocker}<p>{blocker}</p>{/each}{/if}<p class="preflight-note">{report.note}</p></div>{/if}
+      <h3 class="preparation-title">State history</h3>{#each selected.history as event}<p class="history-line">{event.event.replaceAll('_',' ')} <small>{date(event.at)}</small></p>{/each}</div></section>{/if}
+  {:else if view === 'Infrastructure'}
+    <section class="inventory"><div class="section-heading"><h2>Hyper-V sources</h2><span class="subtle">{data.inventory.sources.length} observed</span></div>{#each data.inventory.sources as source}<div class="inventory-row"><span class="vm-icon">▱</span><div><h3>{source.name}</h3><p>{source.host} · {source.processor_count} vCPU · {source.memory_startup_bytes / 1073741824} GiB · {source.status}</p></div><button class="secondary" onclick={() => {sourceId=source.id;creating=true;onnavigate('Migrations');}}>Plan migration</button></div>{:else}<p>No source inventory is available.</p>{/each}</section>
+    <section class="inventory"><div class="section-heading"><h2>Proxmox destinations</h2><span class="subtle">{data.inventory.destinations.length} observed</span></div>{#each data.inventory.destinations as vm}<div class="inventory-row"><span class="vm-icon">▱</span><div><h3>{vm.name}</h3><p>VM {vm.vmid} · {vm.node} · {vm.status}</p></div></div>{/each}<p class="inventory-note">Observed storage: {data.inventory.storages.join(', ') || 'None'}</p></section>
+  {:else}<section class="validation-page"><GuestSupport /><div class="detail-footer"><span>Lab verification receipts remain separate from these migration records.</span><a class="text-button" href="?demo=1">View lab evidence →</a></div></section>{/if}
+</div>
