@@ -1,5 +1,6 @@
 <script lang="ts">
   import demo from './demo.json';
+  import GuestSupport from './GuestSupport.svelte';
   import { onMount } from 'svelte';
   let snapshot = $state<typeof demo | null>(null);
   let loadError = $state('');
@@ -79,9 +80,9 @@
       {:else if view === 'Infrastructure'}
         <section class="inventory"><div class="section-heading"><h2>Lab systems</h2><span class="subtle">{snapshot.vms.length} observed VMs</span></div>{#each snapshot.vms as vm}<div class="inventory-row"><span class="vm-icon">▱</span><div><h3>{vm.name}</h3><p>VM {vm.vmid} · {vm.node} · {vm.maxcpu} vCPU · {vm.maxmem / 1073741824} GiB</p></div><span class="verified">● {vm.status} at observation</span></div>{/each}<p class="inventory-note">System names, roles and placement come from this environment’s receipt.</p></section>
       {:else}
-        <section class="validation-page"><div class="validation-banner"><span class="check-icon">✓</span><div><h2>Native RCT rehearsal passed</h2><p>{captures.length} captures. {captures.length} full-disk matches. One isolated guest.</p></div></div><div class="readiness"><h3>Qualification still required</h3>{#each gates as [title, description]}<div class="gate"><span class="gate-icon">—</span><div><strong>{title}</strong><p>{description}</p></div><span class="subtle">Pending</span></div>{/each}</div></section>
+        <section class="validation-page"><div class="validation-banner"><span class="check-icon">✓</span><div><h2>Native RCT rehearsal passed</h2><p>{captures.length} captures. {captures.length} full-disk matches. One isolated guest.</p></div></div><GuestSupport /><div class="readiness"><h3>Qualification still required</h3>{#each gates as [title, description]}<div class="gate"><span class="gate-icon">—</span><div><strong>{title}</strong><p>{description}</p></div><span class="subtle">Pending</span></div>{/each}</div></section>
       {/if}
-      {:else}<section class="setup-empty"><div class="eyebrow">ENVIRONMENT SETUP</div><h2>Bring your own environment</h2><p>{loadError || "Loading environment receipt…"}</p><p>Configure source hosts, Proxmox storage and isolated networks in the appliance configuration. This read-only interface displays saved evidence; execution is not connected yet.</p><a class="secondary" href="?demo=1">Explore verified lab demo →</a></section>{/if}
+      {:else}<section class="setup-empty"><div class="eyebrow">ENVIRONMENT SETUP</div><h2>Bring your own environment</h2><p>{loadError || "Loading environment receipt…"}</p><p>Configure source hosts, Proxmox storage and isolated networks in the appliance configuration. This read-only interface displays saved evidence; execution is not connected yet.</p><a class="secondary" href="?demo=1">Explore verified lab demo →</a></section><GuestSupport />{/if}
       <footer class="page-footer"><span>HV2PVE <span class="note-divider">/</span> Migration workspace</span><span>Read-only · No production cutover</span></footer>
     </main>
   </div>
