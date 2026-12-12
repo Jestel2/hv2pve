@@ -15,6 +15,8 @@ install -d -m 0755 "$UI_DEST/ui/dist" "$UI_DEST/controller" /etc/hv2pve-ui
 install -m 0644 ui/dist/index.html "$UI_DEST/ui/dist/index.html"
 install -m 0644 controller/ui_server.py "$UI_DEST/controller/ui_server.py"
 install -m 0644 controller/guests.py "$UI_DEST/controller/guests.py"
+install -m 0644 controller/state.py "$UI_DEST/controller/state.py"
+install -m 0644 controller/workspace.py "$UI_DEST/controller/workspace.py"
 if [ "${HV2PVE_UI_DEMO_RECEIPT:-0}" = 1 ]; then
   install -m 0644 ui/src/demo.json /etc/hv2pve-ui/receipt.json
 fi
@@ -35,6 +37,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 DynamicUser=yes
+StateDirectory=hv2pve-ui
 EnvironmentFile=/etc/hv2pve-ui/runtime.env
 ExecStart=/usr/bin/python3 $UI_ROOT/current/controller/ui_server.py --bind \${HV2PVE_UI_BIND} --port \${HV2PVE_UI_PORT} --static-dir $UI_ROOT/current/ui/dist
 Restart=on-failure

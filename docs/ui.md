@@ -92,3 +92,11 @@ unqualified. A portable start script is not proof of migration readiness.
 ## Appearance
 
 The top-right Light/Dark switch applies to every view, including guest compatibility. It defaults to the browser system theme and stores an explicit choice under `hv2pve:theme`. Preference is applied before paint and survives reloads. The standalone preview supports the same switch. Blocked browser storage does not prevent changing the theme for the current page.
+
+## Functional workspace
+
+With `HV2PVE_WORKSPACE_DIR` and a supplied inventory observation, the normal UI opens
+the controller workspace. Environment settings, real migration record creation,
+state/history and metadata preflight are functional. The saved lab receipt remains
+under **View lab evidence**. Source inventory refresh and remote migration execution
+are not exposed yet. See [workspace setup](workspace.md) for the full contract.

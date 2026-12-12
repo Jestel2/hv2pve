@@ -1,9 +1,9 @@
 name: UI preview
 on:
   push:
-    paths: ['ui/**', 'controller/ui_server.py', '.github/workflows/ui.yml']
+    paths: ['ui/**', 'controller/ui_server.py', 'controller/workspace.py', 'controller/guests.py', 'scripts/export-guest-profiles.py', '.github/workflows/ui.yml']
   pull_request:
-    paths: ['ui/**', 'controller/ui_server.py', '.github/workflows/ui.yml']
+    paths: ['ui/**', 'controller/ui_server.py', 'controller/workspace.py', 'controller/guests.py', 'scripts/export-guest-profiles.py', '.github/workflows/ui.yml']
 permissions:
   contents: read
 jobs:
