@@ -122,6 +122,24 @@ and recovery from a partial write.
 
 ## Experimental boundary
 
+### Nested-lab evidence, 2026-12-12
+
+Three consecutive native captures used same-VM recovery checkpoints, native
+RCT ranges and read-only physical-disk payload reads. Each converted reference
+point matched its frozen capture. Applying the bundles to the stopped isolated
+Proxmox destination produced full 16-GiB SHA256 digests matching the frozen
+source views: 96 ranges/30,998,528 bytes, 58 ranges/9,633,792 bytes, and
+52 ranges/3,768,320 bytes. Captured deterministic write sequences advanced
+4248, 4306 and 4359, with matching payload/state hashes.
+
+A truncated first bundle was rejected before target open, and the unchanged
+base was compared in full. Replaying the complete first bundle twice produced
+the same full destination digest. Active-disk/mismatched-base capture attempts
+were rejected without output, and duplicate output was rejected before another
+checkpoint was created. These are controlled lab cases, not a qualification of
+arbitrary guests, application consistency, production cutover or resumable
+network transport.
+
 The Windows helper builds in CI, including prefix/truncation/size contract
 tests for its logical-disk digest. Live checkpoint binding, physical attachment,
 payload reads and destination equality must still be proven on the intended
