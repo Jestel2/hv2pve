@@ -312,6 +312,8 @@ function New-HV2PVERctReferencePoint {
     param(
         [Parameter(Mandatory)][string]$VMName,
         [string]$ComputerName = '.',
+        # Required returned consistency level; the provider chooses and reports
+        # the actual level through the resulting reference point.
         [ValidateSet('ApplicationConsistent','CrashConsistent')]
         [string]$Consistency = 'ApplicationConsistent',
         [int]$TimeoutSeconds = 3600
@@ -326,15 +328,19 @@ function New-HV2PVERctReferencePoint {
     $escaped = $VMName.Replace("'", "''")
     $vm = Get-HV2PVEManagementObject -Scope $scope -ClassName 'Msvm_ComputerSystem' -Filter "ElementName='$escaped'"
     $service = Get-HV2PVEManagementObject -Scope $scope -ClassName 'Msvm_VirtualSystemReferencePointService'
-    $level = if ($Consistency -eq 'ApplicationConsistent') { [byte]1 } else { [byte]2 }
-    $settings = ConvertTo-HV2PVEEmbeddedMof -Scope $scope -ClassName 'Msvm_VirtualSystemReferencePointSettingData' -Properties @{ ConsistencyLevel = $level }
-
-    if (-not $PSCmdlet.ShouldProcess($VMName, "Create RCT reference point ($Consistency)")) { return }
+    if (-not $PSCmdlet.ShouldProcess($VMName, "Create RCT reference point requiring $Consistency consistency")) { return }
 
     $inParams = $service.GetMethodParameters('CreateReferencePoint')
     $inParams['AffectedSystem'] = $vm.Path.Path
-    $inParams['ReferencePointSettings'] = $settings
+    # ConsistencyLevel on Msvm_VirtualSystemReferencePointSettingData is a
+    # provider-reported, read-only value. Non-null settings payloads were
+    # rejected by the lab's VMMS provider; null asks it to use its supported
+    # default, which must be checked on the resulting object.
+    $inParams['ReferencePointSettings'] = $null
     $inParams['ReferencePointType'] = [uint16]1
+    # GetMethodParameters already initializes this [in, out] reference as null;
+    # set it explicitly here to document the expected initial value.
+    $inParams['ResultingReferencePoint'] = $null
     $out = $service.InvokeMethod('CreateReferencePoint', $inParams, $null)
     $returnValue = [uint32]$out['ReturnValue']
 
@@ -348,6 +354,35 @@ function New-HV2PVERctReferencePoint {
         $referencePoint = Resolve-HV2PVEAffectedElement -Scope $scope -Job $job -ResultClass 'Msvm_VirtualSystemReferencePoint'
     } else {
         throw "CreateReferencePoint failed with return value $returnValue"
+    }
+
+    # The method input enum and the resulting class properties are separate
+    # contracts. Never treat a successfully created non-RCT reference point as
+    # a migration baseline: require the resulting object's RCT type and one ID
+    # per virtual disk before returning it to the export workflow.
+    $actualReferencePointType = [int]$referencePoint['ReferencePointType']
+    $diskIdentifiers = @($referencePoint['VirtualDiskIdentifiers'] | Where-Object { $_ })
+    $rctIdentifiers = @($referencePoint['ResilientChangeTrackingIdentifiers'] | Where-Object { $_ })
+    $expectedConsistencyLevel = if ($Consistency -eq 'ApplicationConsistent') { 1 } else { 2 }
+    $actualConsistencyLevel = [int]$referencePoint['ConsistencyLevel']
+    $validationErrors = [System.Collections.Generic.List[string]]::new()
+    if ($actualReferencePointType -ne 2) {
+        $validationErrors.Add("result type $actualReferencePointType is not the documented RCT-based type 2")
+    }
+    if ($diskIdentifiers.Count -eq 0 -or $rctIdentifiers.Count -ne $diskIdentifiers.Count) {
+        $validationErrors.Add("found $($rctIdentifiers.Count) RCT identifier(s) for $($diskIdentifiers.Count) virtual disk(s)")
+    }
+    if ($actualConsistencyLevel -ne $expectedConsistencyLevel) {
+        $validationErrors.Add("required consistency '$Consistency' but provider reported level $actualConsistencyLevel")
+    }
+    if ($validationErrors.Count -gt 0) {
+        $instanceId = [string]$referencePoint['InstanceID']
+        try {
+            Remove-HV2PVEReferencePoint -InstanceID $instanceId -Confirm:$false -ErrorAction Stop
+        } catch {
+            throw "CreateReferencePoint returned an unusable point ($($validationErrors -join '; ')); cleanup of '$instanceId' also failed: $($_.Exception.Message)"
+        }
+        throw "CreateReferencePoint returned an unusable point ($($validationErrors -join '; ')); reference point '$instanceId' was removed."
     }
 
     [pscustomobject]@{

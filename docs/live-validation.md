@@ -2,6 +2,15 @@
 
 The implementation is not production-certified until these gates pass on disposable workloads using the actual Hyper-V and Proxmox/Ceph environment.
 
+## Validation environment
+
+Record the Windows Hyper-V host build and its outer hypervisor. Microsoft does
+not test or support running Hyper-V on non-Microsoft virtualization. The current
+home lab's Windows host is a QEMU VM on Proxmox, so its Hyper-V RCT results are
+exploratory and cannot certify behavior on the intended Hyper-V source hosts.
+Run the RCT gates on a supported Hyper-V host before using them to qualify a
+migration. See Microsoft's [nested virtualization support scenarios](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/nested-virtualization).
+
 ## Gate 0 - appliance
 
 On `hv2pve01`:
@@ -70,6 +79,16 @@ Record:
 - baseline start/end timestamps.
 
 The source must remain usable during the operation.
+
+Before treating the returned object as a baseline, verify that its
+`Msvm_VirtualSystemReferencePoint.ReferencePointType` is `2` (RCT-based), that
+`ResilientChangeTrackingIdentifiers` contains one nonempty ID per
+`VirtualDiskIdentifier`, and that the returned `ConsistencyLevel` matches the
+required baseline policy (`1` application-consistent or `2` crash-consistent).
+The reference-point settings class reports consistency as read-only; do not
+assume that supplying an embedded setting requested the resulting level. The
+CreateReferencePoint method's input enum documents `1` as RCT-based; validate
+the returned object's separate type property as `2` before exporting it.
 
 ## Gate 4 - seed and isolated boot
 
