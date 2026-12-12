@@ -106,7 +106,7 @@ function Resolve-HV2PVEAffectedElement {
     return $items[0]
 }
 
-function ConvertTo-HV2PVEEmbeddedMof {
+function ConvertTo-HV2PVEEmbeddedInstance {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
@@ -126,7 +126,12 @@ function ConvertTo-HV2PVEEmbeddedMof {
     foreach ($key in $Properties.Keys) {
         $instance[$key] = $Properties[$key]
     }
-    return $instance.GetText([System.Management.TextFormat]::Mof)
+    # Hyper-V's embedded-instance method inputs require CIM XML, not MOF.
+    # MOF serialization was rejected with 32773 on the live Server 2022
+    # provider; the identical properties serialized as CIM XML were accepted.
+    # Read-only class qualifiers describe persisted provider properties, and
+    # do not prevent using those fields in an embedded request instance.
+    return $instance.GetText([System.Management.TextFormat]::CimDtd20)
 }
 
 function Get-HV2PVEVMInfo {
@@ -312,10 +317,14 @@ function New-HV2PVERctReferencePoint {
     param(
         [Parameter(Mandatory)][string]$VMName,
         [string]$ComputerName = '.',
-        # Required returned consistency level; the provider chooses and reports
-        # the actual level through the resulting reference point.
+        # Request consistency at checkpoint creation and require the provider's
+        # returned reference point to attest the same level before export.
         [ValidateSet('ApplicationConsistent','CrashConsistent')]
         [string]$Consistency = 'ApplicationConsistent',
+        # Optional full/differential backup capture. Export the frozen recovery
+        # checkpoint before conversion merges its disk view back into the VM.
+        [string]$ExportPath,
+        [string]$BaseReferencePointInstanceID,
         [int]$TimeoutSeconds = 3600
     )
 
@@ -327,21 +336,111 @@ function New-HV2PVERctReferencePoint {
     $scope = New-HV2PVEManagementScope -ComputerName '.'
     $escaped = $VMName.Replace("'", "''")
     $vm = Get-HV2PVEManagementObject -Scope $scope -ClassName 'Msvm_ComputerSystem' -Filter "ElementName='$escaped'"
-    $service = Get-HV2PVEManagementObject -Scope $scope -ClassName 'Msvm_VirtualSystemReferencePointService'
+    $service = Get-HV2PVEManagementObject -Scope $scope -ClassName 'Msvm_VirtualSystemSnapshotService'
+    if ($ExportPath -and (Test-Path -LiteralPath $ExportPath)) {
+        throw "Recovery export destination already exists: $ExportPath. Inspect any previous attempt before retrying."
+    }
+    $base = $null
+    if ($BaseReferencePointInstanceID) {
+        if (-not $ExportPath) { throw 'A differential base requires ExportPath.' }
+        $baseEscaped = $BaseReferencePointInstanceID.Replace("'", "''")
+        $base = Get-HV2PVEManagementObject -Scope $scope -ClassName 'Msvm_VirtualSystemReferencePoint' -Filter "InstanceID='$baseEscaped'"
+        if ([string]$base['VirtualSystemIdentifier'] -ne [string]$vm['Name'] -or [int]$base['ReferencePointType'] -ne 2) {
+            throw 'Differential base must be an RCT reference point for this exact VM.'
+        }
+    }
     if (-not $PSCmdlet.ShouldProcess($VMName, "Create RCT reference point requiring $Consistency consistency")) { return }
 
-    $inParams = $service.GetMethodParameters('CreateReferencePoint')
+    # A recovery checkpoint freezes the disk view and initializes VHDX RCT.
+    # The live Hyper-V management assembly defines Recovery as 32768. Standard
+    # checkpoints cannot be converted by this provider; the old direct
+    # CreateReferencePoint call returned log-based points without RCT IDs.
+    # Resolve only this operation's result, never a name-based snapshot list:
+    # recovery checkpoints can be absent from Get-VMSnapshot's default view.
+    $expectedConsistencyLevel = if ($Consistency -eq 'ApplicationConsistent') { 1 } else { 2 }
+    $snapshotSettings = ConvertTo-HV2PVEEmbeddedInstance -Scope $scope -ClassName 'Msvm_VirtualSystemSnapshotSettingData' -Properties @{
+        ConsistencyLevel = [byte]$expectedConsistencyLevel
+    }
+    $inParams = $service.GetMethodParameters('CreateSnapshot')
     $inParams['AffectedSystem'] = $vm.Path.Path
-    # ConsistencyLevel on Msvm_VirtualSystemReferencePointSettingData is a
-    # provider-reported, read-only value. Non-null settings payloads were
-    # rejected by the lab's VMMS provider; null asks it to use its supported
-    # default, which must be checked on the resulting object.
-    $inParams['ReferencePointSettings'] = $null
-    $inParams['ReferencePointType'] = [uint16]1
-    # GetMethodParameters already initializes this [in, out] reference as null;
-    # set it explicitly here to document the expected initial value.
+    $inParams['SnapshotSettings'] = $snapshotSettings
+    $inParams['SnapshotType'] = [uint16]32768
+    $inParams['ResultingSnapshot'] = $null
+    $out = $service.InvokeMethod('CreateSnapshot', $inParams, $null)
+    $returnValue = [uint32]$out['ReturnValue']
+    if ($returnValue -eq 0 -and $out['ResultingSnapshot']) {
+        $snapshot = [System.Management.ManagementObject]::new($scope, [System.Management.ManagementPath]::new([string]$out['ResultingSnapshot']), $null)
+        $snapshot.Get()
+    } elseif ($returnValue -eq 4096 -and $out['Job']) {
+        $job = Wait-HV2PVEManagementJob -Scope $scope -JobPath ([string]$out['Job']) -TimeoutSeconds $TimeoutSeconds
+        $snapshot = Resolve-HV2PVEAffectedElement -Scope $scope -Job $job -ResultClass 'Msvm_VirtualSystemSettingData'
+    } else {
+        throw "CreateSnapshot (Recovery) failed with return value $returnValue"
+    }
+    if ([string]$snapshot['VirtualSystemType'] -ne 'Microsoft:Hyper-V:Snapshot:Recovery' -or
+        [string]$snapshot['VirtualSystemIdentifier'] -ne [string]$vm['Name']) {
+        throw "Unexpected recovery-checkpoint identity '$($snapshot['InstanceID'])'; preserve it for inspection."
+    }
+
+    $exportResult = $null
+    if ($ExportPath) {
+        # ExportOneSnapshotForBackup preserves the VM identity and supports an
+        # RCT differential base. The recovery checkpoint owns the frozen view
+        # until this export completes. A failed/timed-out export deliberately
+        # preserves that checkpoint and directory for diagnosis; no new point
+        # or baseline-ready state is returned.
+        $exportProperties = @{
+            CopySnapshotConfiguration = [byte]3
+            SnapshotVirtualSystem = $snapshot.Path.Path
+            CopyVmStorage = $true
+            CopyVmRuntimeInformation = $false
+            CreateVmExportSubdirectory = $false
+            CaptureLiveState = [byte]$(if ($Consistency -eq 'ApplicationConsistent') { 2 } else { 0 })
+            BackupIntent = [byte]0
+        }
+        if ($base) { $exportProperties['DifferentialBackupBase'] = $base.Path.Path }
+        $exportSettings = ConvertTo-HV2PVEEmbeddedInstance -Scope $scope -ClassName 'Msvm_VirtualSystemExportSettingData' -Properties $exportProperties
+        New-Item -ItemType Directory -Path $ExportPath -ErrorAction Stop | Out-Null
+        $exportService = Get-HV2PVEManagementObject -Scope $scope -ClassName 'Msvm_VirtualSystemManagementService'
+        $exportParams = $exportService.GetMethodParameters('ExportSystemDefinition')
+        $exportParams['ComputerSystem'] = $vm.Path.Path
+        $exportParams['ExportDirectory'] = (Resolve-Path -LiteralPath $ExportPath).Path
+        $exportParams['ExportSettingData'] = $exportSettings
+        $exportOut = $exportService.InvokeMethod('ExportSystemDefinition', $exportParams, $null)
+        $exportReturn = [uint32]$exportOut['ReturnValue']
+        try {
+            if ($exportReturn -eq 4096 -and $exportOut['Job']) {
+                Wait-HV2PVEManagementJob -Scope $scope -JobPath ([string]$exportOut['Job']) -TimeoutSeconds $TimeoutSeconds | Out-Null
+            } elseif ($exportReturn -ne 0) {
+                throw "ExportSystemDefinition failed with return value $exportReturn"
+            }
+        } catch {
+            throw "Recovery export failed; checkpoint '$($snapshot['InstanceID'])' and '$ExportPath' were preserved: $($_.Exception.Message)"
+        }
+        $exportFiles = @(Get-ChildItem -LiteralPath $ExportPath -File -Recurse | ForEach-Object {
+            [pscustomobject]@{ FullName=$_.FullName; Length=$_.Length; Extension=$_.Extension; SHA256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+        })
+        if (@($exportFiles | Where-Object { $_.Extension -in '.vhd', '.vhdx', '.avhd', '.avhdx' }).Count -eq 0) {
+            throw "Recovery export contains no virtual disk; checkpoint '$($snapshot['InstanceID'])' was preserved."
+        }
+        $exportResult = [pscustomobject]@{
+            Mode = 'recovery-checkpoint-export'
+            SnapshotInstanceID = [string]$snapshot['InstanceID']
+            BaseReferencePointInstanceID = $BaseReferencePointInstanceID
+            DestinationPath = (Resolve-Path -LiteralPath $ExportPath).Path
+            Files = $exportFiles
+            ExportedAtUtc = [DateTime]::UtcNow.ToString('o')
+        }
+    }
+
+    $referenceSettings = ConvertTo-HV2PVEEmbeddedInstance -Scope $scope -ClassName 'Msvm_VirtualSystemReferencePointSettingData' -Properties @{
+        ConsistencyLevel = [byte]$expectedConsistencyLevel
+    }
+    $inParams = $service.GetMethodParameters('ConvertToReferencePoint')
+    $inParams['AffectedSnapshot'] = $snapshot.Path.Path
+    $inParams['ReferencePointSettings'] = $referenceSettings
     $inParams['ResultingReferencePoint'] = $null
-    $out = $service.InvokeMethod('CreateReferencePoint', $inParams, $null)
+    $out = $service.InvokeMethod('ConvertToReferencePoint', $inParams, $null)
     $returnValue = [uint32]$out['ReturnValue']
 
     $referencePoint = $null
@@ -353,17 +452,27 @@ function New-HV2PVERctReferencePoint {
         $job = Wait-HV2PVEManagementJob -Scope $scope -JobPath ([string]$out['Job']) -TimeoutSeconds $TimeoutSeconds
         $referencePoint = Resolve-HV2PVEAffectedElement -Scope $scope -Job $job -ResultClass 'Msvm_VirtualSystemReferencePoint'
     } else {
-        throw "CreateReferencePoint failed with return value $returnValue"
+        # A synchronous rejection leaves our recovery checkpoint behind.
+        # Destroy only that exact checkpoint through the supported provider.
+        # An asynchronous timeout/failure above preserves state for inspection
+        # rather than racing a still-running conversion with cleanup.
+        $cleanup = $service.GetMethodParameters('DestroySnapshot')
+        $cleanup['AffectedSnapshot'] = $snapshot.Path.Path
+        $cleanupOut = $service.InvokeMethod('DestroySnapshot', $cleanup, $null)
+        if ([uint32]$cleanupOut['ReturnValue'] -eq 4096 -and $cleanupOut['Job']) {
+            Wait-HV2PVEManagementJob -Scope $scope -JobPath ([string]$cleanupOut['Job']) -TimeoutSeconds $TimeoutSeconds | Out-Null
+        } elseif ([uint32]$cleanupOut['ReturnValue'] -ne 0) {
+            throw "ConvertToReferencePoint failed with $returnValue; cleanup of recovery checkpoint '$($snapshot['InstanceID'])' failed with $($cleanupOut['ReturnValue'])."
+        }
+        throw "ConvertToReferencePoint failed with return value $returnValue; its recovery checkpoint was removed."
     }
 
-    # The method input enum and the resulting class properties are separate
-    # contracts. Never treat a successfully created non-RCT reference point as
+    # Never treat a successfully created non-RCT reference point as
     # a migration baseline: require the resulting object's RCT type and one ID
     # per virtual disk before returning it to the export workflow.
     $actualReferencePointType = [int]$referencePoint['ReferencePointType']
     $diskIdentifiers = @($referencePoint['VirtualDiskIdentifiers'] | Where-Object { $_ })
     $rctIdentifiers = @($referencePoint['ResilientChangeTrackingIdentifiers'] | Where-Object { $_ })
-    $expectedConsistencyLevel = if ($Consistency -eq 'ApplicationConsistent') { 1 } else { 2 }
     $actualConsistencyLevel = [int]$referencePoint['ConsistencyLevel']
     $validationErrors = [System.Collections.Generic.List[string]]::new()
     if ($actualReferencePointType -ne 2) {
@@ -380,9 +489,9 @@ function New-HV2PVERctReferencePoint {
         try {
             Remove-HV2PVEReferencePoint -InstanceID $instanceId -Confirm:$false -ErrorAction Stop
         } catch {
-            throw "CreateReferencePoint returned an unusable point ($($validationErrors -join '; ')); cleanup of '$instanceId' also failed: $($_.Exception.Message)"
+            throw "Recovery conversion returned an unusable point ($($validationErrors -join '; ')); cleanup of '$instanceId' also failed: $($_.Exception.Message)"
         }
-        throw "CreateReferencePoint returned an unusable point ($($validationErrors -join '; ')); reference point '$instanceId' was removed."
+        throw "Recovery conversion returned an unusable point ($($validationErrors -join '; ')); reference point '$instanceId' was removed."
     }
 
     [pscustomobject]@{
@@ -394,6 +503,7 @@ function New-HV2PVERctReferencePoint {
         VirtualDiskIdentifiers = @($referencePoint['VirtualDiskIdentifiers'])
         ResilientChangeTrackingIdentifiers = @($referencePoint['ResilientChangeTrackingIdentifiers'])
         CreatedAtUtc = [DateTime]::UtcNow.ToString('o')
+        Export = $exportResult
     }
 }
 
@@ -434,6 +544,10 @@ function Export-HV2PVEReferencePoint {
     $rp = Get-HV2PVEManagementObject -Scope $scope -ClassName 'Msvm_VirtualSystemReferencePoint' -Filter "InstanceID='$escaped'"
     $service = Get-HV2PVEManagementObject -Scope $scope -ClassName 'Msvm_VirtualSystemReferencePointService'
 
+    if ([int]$rp['ReferencePointType'] -eq 2) {
+        throw 'RCT reference points do not retain a frozen baseline disk. Use New-HV2PVERctReferencePoint -ExportPath to export the recovery checkpoint before conversion.'
+    }
+
     $properties = @{}
     if ($BaseReferencePointInstanceID) {
         $baseEscaped = $BaseReferencePointInstanceID.Replace("'", "''")
@@ -443,7 +557,7 @@ function Export-HV2PVEReferencePoint {
     if (@($rp['VirtualDiskIdentifiers']).Count -gt 0) {
         $properties['DisksToExport'] = @($rp['VirtualDiskIdentifiers'])
     }
-    $settings = ConvertTo-HV2PVEEmbeddedMof -Scope $scope -ClassName 'Msvm_VirtualSystemReferencePointExportSettingData' -Properties $properties
+    $settings = ConvertTo-HV2PVEEmbeddedInstance -Scope $scope -ClassName 'Msvm_VirtualSystemReferencePointExportSettingData' -Properties $properties
 
     if (-not (Test-Path -LiteralPath $DestinationPath)) { New-Item -ItemType Directory -Path $DestinationPath -Force | Out-Null }
     if (-not $PSCmdlet.ShouldProcess($ReferencePointInstanceID, "Export reference point to $DestinationPath")) { return }

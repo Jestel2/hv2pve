@@ -11,6 +11,27 @@ exploratory and cannot certify behavior on the intended Hyper-V source hosts.
 Run the RCT gates on a supported Hyper-V host before using them to qualify a
 migration. See Microsoft's [nested virtualization support scenarios](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/nested-virtualization).
 
+Continue debugging in the existing nested lab when that is the operator's
+chosen test environment. The support boundary alone does not establish the
+cause of a provider error. Keep exploratory results separate from production
+qualification, and continue requiring genuine RCT IDs and verified consistency.
+
+## Nested-lab result, 2026-12-12
+
+The Server 2022/QEMU nested lab produced genuine type-2 RCT points after
+recovery-checkpoint creation and conversion. A frozen full backup export
+completed, and the revised sync script exported a 38,797,312-byte differential
+AVHDX from the retained baseline point while the source stayed running.
+Native and WMI queries matched all 22 ranges (1,441,792 bytes) against one
+frozen disk view and RCT ID. Exact source hashes, PowerShell parsing and the
+native build were checked on the Windows host; 39 Python tests passed.
+
+This validates the crash-consistent source capture path for this disposable
+workload. Application-consistency requests still returned level 2; the revised
+module rejected that result and removed the new point. Destination application,
+isolated boot, controlled write receipts, cutover and rollback are separate
+gates. WMI-exported AVHDX files are not native delta bundles.
+
 ## Gate 0 - appliance
 
 On `hv2pve01`:
@@ -85,10 +106,20 @@ Before treating the returned object as a baseline, verify that its
 `ResilientChangeTrackingIdentifiers` contains one nonempty ID per
 `VirtualDiskIdentifier`, and that the returned `ConsistencyLevel` matches the
 required baseline policy (`1` application-consistent or `2` crash-consistent).
-The reference-point settings class reports consistency as read-only; do not
-assume that supplying an embedded setting requested the resulting level. The
-CreateReferencePoint method's input enum documents `1` as RCT-based; validate
-the returned object's separate type property as `2` before exporting it.
+The source module creates a recovery checkpoint (snapshot type `32768`) and
+converts that exact checkpoint to an RCT reference point. Embedded settings
+must use CIM XML (`TextFormat.CimDtd20`); MOF text was rejected by the Server
+2022 provider. Request consistency in those settings and still validate the
+returned level: a successfully completed application-consistency request can
+produce a crash-consistent point, which the module rejects and removes.
+
+For baseline or differential export, use `New-HV2PVERctReferencePoint
+-ExportPath ...` (the baseline/sync scripts supply it). Export the frozen
+recovery checkpoint with `ExportOneSnapshotForBackup` before conversion merges
+its disk view. Differential export uses `DifferentialBackupBase` pointing to
+the previous RCT point. Do not attempt to export a frozen baseline from an
+already converted RCT point. Failed exports preserve their exact checkpoint
+and partial directory for diagnosis; inspect these before another attempt.
 
 ## Gate 4 - seed and isolated boot
 

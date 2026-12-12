@@ -14,20 +14,11 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot '..\HyperV2PVE.psm1') -Force
 
 $base = Get-HV2PVERctReferencePoint -InstanceID $BaseReferencePointInstanceID
-$new = New-HV2PVERctReferencePoint -VMName $VMName -Consistency $Consistency -Confirm:$false
 $syncRoot = Join-Path $DestinationPath ("sync-{0:D6}" -f $Sequence)
-New-Item -ItemType Directory -Path $syncRoot -Force | Out-Null
-
-try {
-    $export = Export-HV2PVEReferencePoint `
-        -ReferencePointInstanceID $new.InstanceID `
-        -BaseReferencePointInstanceID $base.InstanceID `
-        -DestinationPath $syncRoot `
-        -Confirm:$false
-} catch {
-    Write-Warning "Sync export failed. New reference point $($new.InstanceID) has been intentionally preserved for diagnosis."
-    throw
-}
+$new = New-HV2PVERctReferencePoint -VMName $VMName -Consistency $Consistency `
+    -ExportPath $syncRoot -BaseReferencePointInstanceID $base.InstanceID -Confirm:$false
+$export = $new.Export
+$new.PSObject.Properties.Remove('Export')
 
 $result = [ordered]@{
     schema_version = 2
