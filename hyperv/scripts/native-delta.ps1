@@ -40,7 +40,9 @@ if ($ReferenceTo -ne $RecoverySnapshotInstanceID) { throw 'ReferenceTo must iden
 if (Test-Path -LiteralPath $OutputDirectory) { throw 'Capture output directory already exists; inspect the prior attempt before retrying.' }
 
 $snapshot = Get-RecoverySnapshot
-$vmId = [string]$snapshot.VirtualSystemIdentifier
+# Emit a canonical GUID so Windows provider casing does not cause a false
+# identity mismatch when the receipt is consumed by Linux/JSON tooling.
+$vmId = ([guid]$snapshot.VirtualSystemIdentifier).ToString('D')
 $escapedBase = $ReferenceFrom.Replace("'", "''")
 $base = @(Get-CimInstance -Namespace $namespace -ClassName Msvm_VirtualSystemReferencePoint -Filter "InstanceID='$escapedBase'")
 if ($base.Count -ne 1 -or $base[0].VirtualSystemIdentifier -ne $vmId -or $base[0].ReferencePointType -ne 2) {
