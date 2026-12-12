@@ -4,6 +4,15 @@
   import { onMount } from 'svelte';
   let snapshot = $state<typeof demo | null>(null);
   let loadError = $state('');
+  // Theme belongs to this browser; it never changes environment or migration state.
+  let darkMode = $state(document.documentElement.dataset.theme === 'dark');
+  function toggleTheme() {
+    darkMode = !darkMode;
+    const theme = darkMode ? 'dark' : 'light';
+    document.documentElement.dataset.theme = theme;
+    document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content = darkMode ? '#10151d' : '#f7f8fa';
+    try { localStorage.setItem('hv2pve:theme', theme); } catch { /* Switching still works when storage is unavailable. */ }
+  }
   const demoMode = location.protocol === 'file:' || new URLSearchParams(location.search).get('demo') === '1';
   onMount(async () => {
     if (demoMode) { snapshot = demo; selectedCapture = demo.validation.captures.length - 1; return; }
@@ -49,7 +58,7 @@
   </aside>
 
   <div class="body">
-    <header class="topbar"><span>Workspace <span class="slash">/</span> <strong>{view}</strong></span><span class="snapshot-label"><span class="small-dot"></span>{snapshot ? (demoMode ? 'Demo · verified snapshot' : 'Saved receipt') : 'Not connected'}</span></header>
+    <header class="topbar"><span>Workspace <span class="slash">/</span> <strong>{view}</strong></span><div class="topbar-actions"><span class="snapshot-label"><span class="small-dot"></span>{snapshot ? (demoMode ? 'Demo · verified snapshot' : 'Saved receipt') : 'Not connected'}</span><button class="theme-toggle" role="switch" aria-label="Dark mode" aria-checked={darkMode} title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'} onclick={toggleTheme}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{#if darkMode}<path d="M20.5 13.2A8.5 8.5 0 0 1 10.8 3.5 8.5 8.5 0 1 0 20.5 13.2Z" />{:else}<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />{/if}</svg><span>{darkMode ? 'Dark' : 'Light'}</span></button></div></header>
     <main>
       <div class="page-heading"><div><div class="eyebrow">HYPER-V → PROXMOX</div><h1>{view}</h1><p>{view === 'Migrations' ? 'A clear path from source to verified destination.' : view === 'Infrastructure' ? 'The existing lab, with each system in its place.' : 'Evidence first. Production readiness comes next.'}</p></div><button class="secondary export" disabled={!snapshot} onclick={downloadReceipt}><span>↓</span> Export receipt</button></div>
       {#if snapshot}
