@@ -88,3 +88,7 @@ The nested lab proves one single-disk Linux workload. Application consistency,
 other guests/multiple disks, unattended controller authority and locking, resumable
 transport, interrupted writes, production cutover/rollback and fleet scale remain
 unqualified. A portable start script is not proof of migration readiness.
+
+## Appearance
+
+The top-right Light/Dark switch applies to every view, including guest compatibility. It defaults to the browser system theme and stores an explicit choice under `hv2pve:theme`. Preference is applied before paint and survives reloads. The standalone preview supports the same switch. Blocked browser storage does not prevent changing the theme for the current page.
