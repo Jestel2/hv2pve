@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
+from guests import profile_catalog
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -25,6 +26,15 @@ class Handler(SimpleHTTPRequestHandler):
         super().__init__(*args, **kwargs)
 
     def do_GET(self):
+        if urlsplit(self.path).path == "/api/guest-profiles":
+            body = json.dumps(profile_catalog()).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if urlsplit(self.path).path != "/api/snapshot":
             return super().do_GET()
         try:
