@@ -66,6 +66,7 @@ try {
   const receiptPath = join(temporary, 'receipt.json');
   const receipt = JSON.parse(await readFile('src/demo.json', 'utf8'));
   receipt.environment.name = 'Portable test';
+  receipt.validation.captures = receipt.validation.captures.slice(0, 1);
   receipt.migration.name = 'guest-alpha';
   receipt.migration.destination_node = 'target-node';
   receipt.migration.destination_network = 'isolated-test';
@@ -76,6 +77,8 @@ try {
   await page.getByRole('heading', { name: 'guest-alpha', exact: true }).waitFor();
   assert.equal(await page.getByText('target-node', { exact: true }).count(), 1);
   assert.equal(await page.getByText('Portable test', { exact: false }).count(), 1);
+  await page.getByRole('tab', { name: 'Captures' }).click();
+  assert.equal(await page.getByText('4248', { exact: true }).count(), 1);
   receipt.validation.all_full_digests_match = false;
   await writeFile(receiptPath, JSON.stringify(receipt));
   assert.equal((await fetch('http://127.0.0.1:18091/api/snapshot')).status, 503);
