@@ -38,6 +38,27 @@ class SeedMappingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 resolve_exported_disks(state)
 
+    def test_matching_parent_does_not_hide_checkpoint_leaf(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "vm.vhdx").write_bytes(b"")
+            (root / "vm_checkpoint.avhdx").write_bytes(b"")
+            state = MigrationState("m")
+            state.source = {"disks": [{"Path": r"D:\vm.vhdx"}]}
+            state.baseline = {"export_root": str(root)}
+            with self.assertRaisesRegex(ValueError, "flattened"):
+                resolve_exported_disks(state)
+
+    def test_single_checkpoint_leaf_requires_chain_conversion(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "vm_checkpoint.avhdx").write_bytes(b"")
+            state = MigrationState("m")
+            state.source = {"disks": [{"Path": r"D:\vm.vhdx"}]}
+            state.baseline = {"export_root": str(root)}
+            with self.assertRaisesRegex(ValueError, "flattened"):
+                resolve_exported_disks(state)
+
 
 if __name__ == "__main__":
     unittest.main()
