@@ -45,3 +45,6 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Build native RCT helper
         run: dotnet build native/Hv2Pve.Rct/Hv2Pve.Rct.csproj -c Release
+      - name: Verify native logical-disk hash contracts
+        shell: pwsh
+        run: ./tests/windows/native-hash.ps1 -NativeExecutable ./native/Hv2Pve.Rct/bin/Release/net8.0-windows/Hv2Pve.Rct.exe

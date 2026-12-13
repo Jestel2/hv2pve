@@ -1,0 +1,41 @@
+name: Native RCT helper release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  windows-helper:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Publish self-contained Windows x64 helper
+        shell: pwsh
+        run: >-
+          dotnet publish native/Hv2Pve.Rct/Hv2Pve.Rct.csproj
+          -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -o "$env:RUNNER_TEMP/hv2pve-rct"
+      - name: Verify and checksum release asset
+        shell: pwsh
+        run: |
+          $helper = Join-Path $env:RUNNER_TEMP 'hv2pve-rct/Hv2Pve.Rct.exe'
+          if (-not (Test-Path -LiteralPath $helper)) { throw 'Published helper executable is missing.' }
+          $bytes = [IO.File]::ReadAllBytes($helper)
+          if ($bytes.Length -lt 2 -or $bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a) { throw 'Published helper is not a Windows executable.' }
+          $asset = Join-Path $env:RUNNER_TEMP 'hv2pve-rct-win-x64.exe'
+          Move-Item -LiteralPath $helper -Destination $asset
+          $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  hv2pve-rct-win-x64.exe" | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sha256sums.txt') -Encoding ascii
+      - name: Publish versioned helper release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            ${{ runner.temp }}/hv2pve-rct-win-x64.exe
+            ${{ runner.temp }}/sha256sums.txt

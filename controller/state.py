@@ -7,8 +7,45 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from contextlib import contextmanager
+import fcntl
 
 SCHEMA_VERSION = 2
+
+
+def atomic_json(path: Path, data: dict[str, Any]) -> None:
+    """Durably publish a complete JSON record; readers never see partial writes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".record-", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w") as handle:
+            json.dump(data, handle, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+@contextmanager
+def migration_lock(path: str | Path):
+    """One mutating controller operation per state, including remote waits.
+
+    Nonblocking acquisition rejects duplicate jobs rather than queueing a stale
+    operation behind a long transfer. Atomic state writes alone are insufficient.
+    """
+    state_path = Path(path)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(str(state_path) + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError("another operation owns this migration") from error
+        yield
+    finally:
+        os.close(descriptor)
 
 VALID_PHASES = {
     "NEW",

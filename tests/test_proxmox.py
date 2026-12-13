@@ -6,10 +6,22 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "controller"))
 
-from proxmox import ProxmoxSSH
+from proxmox import ProxmoxSSH, ProxmoxLocal
 
 
 class ProxmoxTests(unittest.TestCase):
+    def test_storage_lookup_uses_supported_proxmox_api(self):
+        script=ProxmoxSSH('pve.example')._rbd_map_script('ceph:vm-101-disk-0')
+        self.assertIn('pvesh get',script)
+        self.assertNotIn('pvesm config',script)
+
+    def test_local_transport_refuses_non_admin_or_remote_target(self):
+        with patch('proxmox.os.geteuid',return_value=1000):
+            with self.assertRaises(PermissionError):
+                ProxmoxLocal('localhost')
+        with patch('proxmox.os.geteuid',return_value=0), patch('proxmox.shutil.which',return_value='/usr/sbin/qm'):
+            with self.assertRaises(ValueError):
+                ProxmoxLocal('remote.invalid')
     def test_bridge_replacement_preserves_other_options(self) -> None:
         value = "e1000=AA:BB:CC:DD:EE:FF,bridge=hv2pve-test,firewall=1"
         updated = ProxmoxSSH.with_bridge(value, "vlan60")

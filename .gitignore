@@ -23,3 +23,6 @@ converted/
 *.qcow2
 *.img
 *.bin
+ui/node_modules/
+ui/dist/
+artifacts/ui/

@@ -9,10 +9,12 @@ from pathlib import Path
 
 from delta import apply_delta_bundle
 from plan import cutover_plan, seed_plan
-from proxmox import ProxmoxSSH
+from proxmox import ProxmoxSSH, ProxmoxLocal
 from safety import SafetyError, require_cutover_ready, require_isolated_test
 from seed import seed_destination
-from state import MigrationState, utc_now
+from state import MigrationState, utc_now, migration_lock
+from guests import PROFILES, CHECKS, guest_plan, profile_catalog
+from native_receipt import verify_native_receipt
 
 
 def _write_json(value: object) -> None:
@@ -20,10 +22,14 @@ def _write_json(value: object) -> None:
 
 
 def _pve(args: argparse.Namespace) -> ProxmoxSSH:
+    if getattr(args, "pve_local", False):
+        return ProxmoxLocal(host=args.pve_host)
     return ProxmoxSSH(
         host=args.pve_host,
         user=getattr(args, "pve_user", "root"),
         identity_file=getattr(args, "identity_file", None),
+        known_hosts_file=getattr(args, "known_hosts_file", None),
+        port=getattr(args, "ssh_port", 22),
     )
 
 
@@ -88,6 +94,9 @@ def cmd_ingest_sync(args: argparse.Namespace) -> int:
     state.sync["pending_reference_point"] = new_ref
     state.sync["pending_sequence"] = sequence
     state.sync["pending_bundle"] = str(args.input)
+    if payload.get("frozen_capture"):
+        state.sync["mode"] = "native-rct"
+        state.sync["native_rct_acceleration"] = True
     state.validation["last_sync_verified"] = False
     state.cutover["final_sync_completed_at_utc"] = None
     state.record_event("sync_pending", sequence=sequence, reference_point=new_ref, input=str(args.input))
@@ -135,6 +144,17 @@ def cmd_seed_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_guest_plan(args: argparse.Namespace) -> int:
+    source = MigrationState.load(args.state).source if args.state else {}
+    _write_json(guest_plan(args.profile, source, set(args.confirm_guest_check)))
+    return 0
+
+
+def cmd_guest_profiles(args: argparse.Namespace) -> int:
+    _write_json(profile_catalog())
+    return 0
+
+
 def cmd_seed(args: argparse.Namespace) -> int:
     state = MigrationState.load(args.state)
     if state.phase != "BASELINE_READY":
@@ -148,6 +168,9 @@ def cmd_seed(args: argparse.Namespace) -> int:
         export_root=args.export_root,
         vmid=args.vmid,
         guest_os=args.guest_os,
+        guest_profile=args.guest_profile,
+        confirmed_guest_checks=set(args.confirm_guest_check),
+        staging_root=getattr(args, "staging_root", "/var/lib/vz/hv2pve"),
         cleanup_on_failure=not args.keep_failed_vm,
     )
     state.destination.update(result)
@@ -257,14 +280,44 @@ def cmd_apply_proxmox_delta(args: argparse.Namespace) -> int:
             raise SafetyError(f"delta {key} does not match the pending migration/disk")
     if entry.get("virtual_size") is not None and meta.get("virtual_size") != entry["virtual_size"]:
         raise SafetyError("delta virtual size does not match the destination disk inventory")
+    proof = None
+    if meta.get("frozen_capture"):
+        proof = verify_native_receipt(args.metadata, getattr(args, "reference_receipt", None), state, args.disk_index)
+        pristine = state.destination.get("pristine_snapshot")
+        if not pristine:
+            raise SafetyError("native apply requires a verified pristine destination snapshot")
+        prior = state.sync.get("disks", {}).get(str(args.disk_index), {})
+        replay = (prior.get("metadata_sha256") == proof["metadata_sha256"] and
+                  prior.get("reference_point") == meta["reference_to"])
+        if state.destination.get("pristine_reference_point") != meta["reference_from"] and not replay:
+            raise SafetyError("pristine destination snapshot does not match the native base")
+    pve = _pve(args)
+    if proof:
+        # An isolated boot changes filesystem blocks outside the next delta.
+        # Restore only the retained verified disk image before applying ranges.
+        pve.restore_snapshot(int(state.destination["proxmox_vmid"]), pristine)
     remote_script = Path(__file__).with_name("remote_apply_delta.py")
-    output = _pve(args).apply_delta_to_volume(
+    output = pve.apply_delta_to_volume(
         vmid=int(state.destination["proxmox_vmid"]),
         volume=volume,
         metadata_path=args.metadata,
         payload_path=args.payload,
         remote_script_path=remote_script,
     )
+    if proof:
+        result = json.loads(output)
+        if result.get("destination_verified") is not True:
+            raise SafetyError("destination range readback was not verified")
+        actual = pve.hash_volume(int(state.destination["proxmox_vmid"]), volume, meta["virtual_size"])
+        if actual != proof["full_sha256"]:
+            raise SafetyError("destination full digest differs from the frozen native source")
+        snapshot = f"hv2pve-sync-{meta['sequence']}"
+        if not replay:
+            pve.snapshot(int(state.destination["proxmox_vmid"]), snapshot)
+        state.destination["pristine_snapshot"] = snapshot
+        state.destination["pristine_reference_point"] = meta["reference_to"]
+        state.sync.setdefault("disks", {})[str(args.disk_index)] = {
+            **proof, "sequence": meta["sequence"], "reference_point": meta["reference_to"]}
     state.record_event(
         "delta_applied",
         disk_index=args.disk_index,
@@ -292,6 +345,11 @@ def cmd_register_sync(args: argparse.Namespace) -> int:
         raise ValueError("reference point does not match pending synchronization")
     if not args.verified:
         raise SafetyError("a synchronization cannot become authoritative without --verified")
+    if state.sync.get("mode") == "native-rct":
+        for index in (state.destination.get("disk_map") or {}):
+            proof = state.sync.get("disks", {}).get(index, {})
+            if proof.get("sequence") != args.sequence or proof.get("reference_point") != pending or not proof.get("full_sha256"):
+                raise SafetyError("all native destination disks must pass full-digest verification before commit")
     final = state.phase == "CUTOVER_IN_PROGRESS"
     if final and (not state.cutover.get("source_stopped_at_utc") or args.cutover_ready):
         raise SafetyError("final sync requires recorded shutdown and cannot return to CUTOVER_READY")
@@ -487,9 +545,12 @@ def cmd_close(args: argparse.Namespace) -> int:
 
 
 def add_pve_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--pve-local", action="store_true", help="Run as root directly on the named Proxmox host")
     p.add_argument("--pve-host", required=True)
     p.add_argument("--pve-user", default="root")
     p.add_argument("--identity-file")
+    p.add_argument("--known-hosts-file")
+    p.add_argument("--ssh-port", type=int, default=22)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -497,6 +558,14 @@ def build_parser() -> argparse.ArgumentParser:
         prog="hv2pve", description="Staged Hyper-V to Proxmox VE migration controller"
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("guest-profiles", help="List target guests and qualification boundaries")
+    p.set_defaults(func=cmd_guest_profiles)
+    p = sub.add_parser("guest-plan", help="Read-only guest-specific preparation plan")
+    p.add_argument("--profile", required=True, choices=list(PROFILES))
+    p.add_argument("--state")
+    p.add_argument("--confirm-guest-check", choices=CHECKS, action="append", default=[])
+    p.set_defaults(func=cmd_guest_plan)
 
     p = sub.add_parser("init")
     p.add_argument("--hyperv-host", required=True)
@@ -535,8 +604,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--test-vnet", required=True)
     p.add_argument("--production-vnet", required=True)
     p.add_argument("--export-root")
+    p.add_argument("--staging-root", default="/var/lib/vz/hv2pve", help="Destination-host transfer staging directory")
     p.add_argument("--vmid", type=int)
     p.add_argument("--guest-os", choices=["auto", "windows", "linux", "unknown"], default="auto")
+    p.add_argument("--guest-profile", choices=list(PROFILES))
+    p.add_argument("--confirm-guest-check", choices=CHECKS, action="append", default=[])
     p.add_argument("--keep-failed-vm", action="store_true")
     add_pve_args(p)
     p.set_defaults(func=cmd_seed)
@@ -574,6 +646,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_apply_delta)
 
     p = sub.add_parser("apply-proxmox-delta")
+    p.add_argument("--reference-receipt", help="Native producer conversion receipt")
     p.add_argument("--state", required=True)
     p.add_argument("--disk-index", required=True, type=int)
     p.add_argument("--metadata", required=True)
@@ -648,6 +721,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = build_parser().parse_args()
     try:
+        read_only = {"status", "validate-state", "seed-plan", "guest-plan", "cutover-plan", "rollback-plan"}
+        if getattr(args, "state", None) and args.command not in read_only:
+            with migration_lock(args.state):
+                return int(args.func(args))
         return int(args.func(args))
     except (ValueError, FileNotFoundError, json.JSONDecodeError, SafetyError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

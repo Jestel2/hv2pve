@@ -1,0 +1,84 @@
+[
+  {
+    "id": "windows-server",
+    "name": "Windows Server",
+    "family": "windows",
+    "disk_bus": "sata",
+    "nic_model": "e1000",
+    "checks": [
+      "boot-drivers",
+      "windows-recovery",
+      "windows-roles",
+      "network-mapping",
+      "isolated-clone"
+    ],
+    "notes": [
+      "Verify AHCI/E1000 boot support or prepare the clone with offline conversion.",
+      "Check AD DS, clustering, RDS and application roles before isolated testing.",
+      "Keep recovery material in the managed secret system; changing virtual hardware may trigger recovery."
+    ],
+    "qualification": "unqualified",
+    "requires_tpm2": false
+  },
+  {
+    "id": "windows-11",
+    "name": "Windows 11",
+    "family": "windows",
+    "disk_bus": "sata",
+    "nic_model": "e1000",
+    "checks": [
+      "boot-drivers",
+      "windows-recovery",
+      "secure-boot",
+      "network-mapping",
+      "isolated-clone"
+    ],
+    "notes": [
+      "Requires Generation 2, at least 2 vCPUs, 4 GiB RAM and a 64 GiB OS disk.",
+      "A new destination TPM 2.0 does not preserve source TPM-sealed keys.",
+      "Verify CPU support, Secure Boot and BitLocker recovery before testing; never bypass OS requirements."
+    ],
+    "qualification": "unqualified",
+    "requires_tpm2": true
+  },
+  {
+    "id": "rocky-linux",
+    "name": "Rocky Linux",
+    "family": "linux",
+    "disk_bus": "scsi",
+    "nic_model": "virtio",
+    "checks": [
+      "boot-drivers",
+      "linux-boot",
+      "network-mapping",
+      "isolated-clone"
+    ],
+    "notes": [
+      "Verify virtio_pci, virtio_scsi and virtio_net in the clone's initramfs; rebuild with dracut if needed.",
+      "Preserve UUID/LVM mounts; verify GRUB/UEFI, Secure Boot signatures and SELinux enforcing.",
+      "Map NetworkManager connections by MAC; Hyper-V interface names may change."
+    ],
+    "qualification": "unqualified",
+    "requires_tpm2": false
+  },
+  {
+    "id": "alma-linux",
+    "name": "AlmaLinux",
+    "family": "linux",
+    "disk_bus": "scsi",
+    "nic_model": "virtio",
+    "checks": [
+      "boot-drivers",
+      "linux-boot",
+      "network-mapping",
+      "isolated-clone"
+    ],
+    "notes": [
+      "Verify virtio_pci, virtio_scsi and virtio_net in the clone's initramfs; rebuild with dracut if needed.",
+      "Preserve UUID/LVM mounts; verify GRUB/UEFI, Secure Boot signatures and SELinux enforcing.",
+      "Map NetworkManager connections by MAC; Hyper-V interface names may change."
+    ],
+    "qualification": "unqualified",
+    "requires_tpm2": false
+  }
+]
