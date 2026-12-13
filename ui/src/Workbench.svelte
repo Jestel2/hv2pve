@@ -20,9 +20,18 @@
   const uncertainRequests = new Map<string,string>();
   let activeJobs = $derived((data.jobs||[]).some(j=>['QUEUED','RUNNING'].includes(j.status)));
   onMount(() => { const timer=setInterval(()=>{if(data.console)refresh().catch(()=>{});},3000);return()=>clearInterval(timer); });
+  function newRequestId() {
+    // randomUUID is secure-context-only; getRandomValues also works on the private HTTP LAN origin.
+    if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
   async function submit(action:string,migrationId?:string,extra:object={}) {
     const key=action+':'+(migrationId||'environment');
-    const requestId=uncertainRequests.get(key)||crypto.randomUUID();
+    const requestId=uncertainRequests.get(key)||newRequestId();
     uncertainRequests.set(key,requestId);
     const job=await request('/api/jobs',{action,...(migrationId?{migration_id:migrationId}:{}),request_id:requestId,...extra});
     uncertainRequests.delete(key);await refresh();message=`${action.replaceAll('-',' ')} submitted. Track the job below.`;return job;
