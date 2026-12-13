@@ -48,3 +48,20 @@ jobs:
       - name: Verify native logical-disk hash contracts
         shell: pwsh
         run: ./tests/windows/native-hash.ps1 -NativeExecutable ./native/Hv2Pve.Rct/bin/Release/net8.0-windows/Hv2Pve.Rct.exe
+      - name: Smoke-build self-contained release helper
+        shell: pwsh
+        run: |
+          $publishRoot = Join-Path $env:RUNNER_TEMP 'hv2pve-rct-release-smoke'
+          dotnet publish native/Hv2Pve.Rct/Hv2Pve.Rct.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -o $publishRoot
+          if ($LASTEXITCODE -ne 0) { throw "Self-contained publish failed with exit code $LASTEXITCODE" }
+          $helper = Join-Path $publishRoot 'Hv2Pve.Rct.exe'
+          if (-not (Test-Path -LiteralPath $helper)) { throw 'Self-contained helper executable is missing.' }
+          $stream = [IO.File]::OpenRead($helper)
+          try { $signature = @($stream.ReadByte(), $stream.ReadByte()) } finally { $stream.Dispose() }
+          if ($signature[0] -ne 0x4d -or $signature[1] -ne 0x5a) { throw 'Self-contained helper is not a Windows executable.' }
+          Get-FileHash -LiteralPath $helper -Algorithm SHA256 | Format-List
