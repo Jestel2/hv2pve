@@ -136,7 +136,10 @@ class Connections:
         return "'"+str(value).replace("'", "''")+"'"
 
     def powershell(self, script, timeout=600):
-        script = "$ProgressPreference='SilentlyContinue';$ErrorActionPreference='Stop';"+script
+        # Run the caller's script in its own scope so a leading [CmdletBinding()]
+        # and param(...) block remains first, as PowerShell requires. Preference
+        # variables are set in the parent scope and inherited by that scriptblock.
+        script = "$ProgressPreference='SilentlyContinue';$ErrorActionPreference='Stop';& {\n"+script+"\n}"
         argv = ['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand',
                 base64.b64encode(script.encode('utf-16le')).decode()]
         config = self.settings()
