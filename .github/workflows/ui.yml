@@ -1,0 +1,36 @@
+name: UI and console
+on:
+  push:
+    paths: ['ui/**', 'controller/ui_server.py', 'controller/console_*.py', 'controller/connections.py', 'controller/jobs.py', 'controller/workspace.py', 'controller/guests.py', 'scripts/export-guest-profiles.py', 'hyperv/scripts/export-inventory.ps1', 'install/install-ui-console.sh', '.github/workflows/ui.yml', '.github/workflows/release-native-rct.yml', 'native/Hv2Pve.Rct/**']
+  pull_request:
+    paths: ['ui/**', 'controller/ui_server.py', 'controller/console_*.py', 'controller/connections.py', 'controller/jobs.py', 'controller/workspace.py', 'controller/guests.py', 'scripts/export-guest-profiles.py', 'hyperv/scripts/export-inventory.ps1', 'install/install-ui-console.sh', '.github/workflows/ui.yml', '.github/workflows/release-native-rct.yml', 'native/Hv2Pve.Rct/**']
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: bash -n ../install/install-ui-console.sh
+      - run: npm run check
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hv2pve-ui-preview
+          path: |
+            ui/dist/index.html
+            artifacts/ui/*.png
