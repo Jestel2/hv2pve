@@ -72,7 +72,15 @@ class ConsoleJobs:
         return value
 
     def list(self):
-        return [self.public_job(r) for r in self.records()[:100]]
+        values=[]
+        for record in self.records()[:100]:
+            value=self.public_job(record)
+            if record.get('recovery_required') and self.validation_rejection(record):
+                # Legacy jobs remain blocked until live inspection, but a
+                # completed rejected request must not advertise Resume.
+                value['resumable']=False
+            values.append(value)
+        return values
 
     def submit(self,payload):
         allowed={'action','migration_id','request_id','consistency','checks','confirm','scope',
@@ -116,8 +124,8 @@ class ConsoleJobs:
                 original=next((r for r in records if r['id']==body.get('recovery_job') and r['migration_id']==migration),None)
                 if not original or original['status'] not in {'FAILED','INTERRUPTED'} or not original.get('request'):
                     raise ValueError('Select a retained recoverable job for this migration')
-                if original.get('source_terminal_failure') or original.get('recovery_resolved'):
-                    raise ValueError('This source task has finished unsuccessfully and cannot be resumed')
+                if original.get('source_terminal_failure') or original.get('recovery_resolved') or self.validation_rejection(original):
+                    raise ValueError('This operation has finished unsuccessfully and cannot be resumed')
                 inspected=original.get('recovery_inspected_at')
                 if not inspected or (datetime.now(timezone.utc)-datetime.fromisoformat(inspected)).total_seconds()>300:
                     raise ValueError('Inspect this interrupted job before resuming it')
@@ -482,6 +490,12 @@ class ConsoleJobs:
                 elif action in {'sync','final-sync'}:
                     result=self.synchronize(connection,record,state_path,case,action=='final-sync')
                 elif action=='mark-tested':
+                    if state.phase!='SEEDED':raise ValueError('Record isolated validation after seeding the destination')
+                    if state.destination.get('powered_on'):
+                        raise ValueError('Stop the isolated destination before recording validation')
+                    # Browser state can be stale or bypassed. Verify live power,
+                    # network and disk ownership before starting any CLI step.
+                    lifecycle.check_pair(destination_state='stopped',bridge=state.destination['test_vnet'])
                     lifecycle.require_guest()
                     if set(body.get('checks',[]))!={'guest-boot','application'}:raise ValueError('Confirm actual boot and application verification')
                     result={'output':self.cli('mark-tested','--state',state_path,'--guest-boot-verified','--application-verified')}
@@ -492,8 +506,11 @@ class ConsoleJobs:
                     self.stage(record,'Running '+action);result={'output':self.cli(action,'--state',state_path,*self.remote_flags(connection))}
             record.update(status='SUCCEEDED',result=result,recovery_required=False)
         except Exception as error:
+            rejection=self.validation_rejection(record)
             record.update(status='FAILED',error=str(error)[-3000:],
-                          recovery_required=bool(record.get('source_task') or record.get('effects') or record.get('cli_steps')))
+                          recovery_required=bool(record.get('source_task') or record.get('effects') or record.get('cli_steps')) and not rejection)
+            if rejection:
+                record.update(error=rejection['message'],recovery_resolved=rejection)
         finally:
             record['finished_at']=utc_now();self.stage(record,record['status'].title())
             self.current.record=None
@@ -564,6 +581,39 @@ class ConsoleJobs:
         atomic_json(path,old)
         return resolution
 
+    def validation_rejection(self, record):
+        """Identify the exact mark-tested precondition that precedes all writes.
+
+        A failed CLI is normally ambiguous. This one operation has a known
+        read-only rejection before state.save and never invokes a hypervisor.
+        Match its owned request hash, exact argv and completed exit receipt.
+        Never infer this from the human-readable job error or a missing receipt.
+        Legacy receipts are supported so inspection can release existing jobs.
+        """
+        if record.get('action')!='mark-tested' or record.get('effects') or record.get('source_task'):
+            return None
+        steps=record.get('cli_steps') or {}
+        if len(steps)!=1:return None
+        identity=next(iter(steps))
+        if not re.fullmatch('[0-9a-f]{24}',identity):return None
+        try:
+            identifier=str(uuid.UUID(record['id']))
+            migration=str(uuid.UUID(record['migration_id']))
+            root=self.directory/identifier
+            request=json.loads((root/(identity+'.request.json')).read_text())
+            receipt=json.loads((root/(identity+'.result.json')).read_text())
+            argv=request['argv']
+            if len(argv)!=7 or argv[0]!='python3' or Path(argv[1]).name!='hv2pve.py':return None
+            if argv[2:]!=['mark-tested','--state',str(self.workspace.states/(migration+'.json')),
+                          '--guest-boot-verified','--application-verified']:return None
+            if hashlib.sha256(json.dumps(argv).encode()).hexdigest()[:24]!=identity:return None
+            if receipt.get('returncode')!=2 or receipt.get('uncertain') or receipt.get('stdout'):return None
+            if receipt.get('stderr','').strip()!='ERROR: stop the isolated destination before marking the test complete':return None
+        except (OSError,ValueError,KeyError,TypeError):
+            return None
+        return {'kind':'validation-precondition','resolved_at':utc_now(),
+                'message':'Validation was not recorded because the isolated destination was running. Stop the isolated test, then confirm validation again.'}
+
     def inspect_recovery(self, connection, body, lifecycle):
         identifier=str(uuid.UUID(body['recovery_job']))
         path=self.directory/(identifier+'.json');old=json.loads(path.read_text())
@@ -575,13 +625,19 @@ class ConsoleJobs:
         if receipt and receipt.get('nonce')!=old['id']:
             raise ValueError('Source receipt belongs to another submission')
         old['source_terminal_failure']=bool(receipt and receipt.get('status')=='FAILED')
-        old['recovery_resolution']=self.rejected_baseline_proof(connection,old,state,receipt)
+        rejection=self.validation_rejection(old)
+        if rejection:
+            # Only the rejected request is resolved. The destination is not
+            # stopped and guest/application attestations are not accepted here.
+            lifecycle.checkpoint('isolated-validation-rejected',{'passed':False,'job_id':identifier})
+            old.update(recovery_required=False,recovery_resolved=rejection)
+        old['recovery_resolution']=rejection or self.rejected_baseline_proof(connection,old,state,receipt)
         old['recovery_inspected_at']=utc_now();atomic_json(path,old)
         lifecycle.save(lambda current: current.source.update(state=source['state']))
         return {'source':source,'destination':destination,'source_receipt':receipt,
                 'resolution':old['recovery_resolution'],
                 'checkpoints':self.public_job(old)['checkpoints'],
-                'note':'Resume reuses the original task, frozen artifacts and completed CLI receipts. Ambiguous or failed disk writes stay blocked; no automatic replay.'}
+                'note':rejection['message'] if rejection else 'Resume reuses the original task, frozen artifacts and completed CLI receipts. Ambiguous or failed disk writes stay blocked; no automatic replay.'}
 
     def synchronize(self, connection, record, state_path, case, final=False):
         state=MigrationState.load(state_path);lifecycle=Lifecycle(self,connection,record,state_path)

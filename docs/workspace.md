@@ -94,7 +94,9 @@ stages remain marked as such after an early rollback.
 1. Run live preflight and capture a frozen baseline. Confirm every guest
    preparation check before creating the destination.
 2. Boot on the isolated test network, verify ordinary sign-in and workload/data,
-   and record isolated validation. Windows also requires a passing inspection.
+   then stop the destination and record isolated validation. The record button
+   stays disabled while the clone is running; the server also checks live power
+   and network state. Windows also requires a passing inspection.
 3. Stop the destination and synchronize source changes. Test the latest image
    before confirming cutover readiness.
 4. Choose the exact cutover scope and confirm source identity, guest/workload,
@@ -129,6 +131,15 @@ VMs and retained source receipt; resumption requires that inspection within five
 minutes, the exact source name, and unchanged connection/environment settings.
 For interrupted work it resumes the original saved request, reuses only hash-verified artifacts, and
 consumes completed CLI receipts. Source capture tasks are not recreated.
+
+A rejected **Record isolated validation** request is recoverable by inspection
+when its owned CLI receipt proves it stopped at the running-destination
+precondition before any writes. Inspection preserves the failed request, clears
+only that blocker and restores access to **Stop isolated test**. It neither
+stops the VM nor accepts validation. Missing/uncertain receipts and every disk
+operation remain blocked. New requests check recorded and live stopped state
+before submitting the CLI, so ordinary validation mistakes do not create a
+recovery dead end.
 
 A completed failed source task is not resumable. A baseline rejected solely
 because application consistency was requested but the provider returned level2
