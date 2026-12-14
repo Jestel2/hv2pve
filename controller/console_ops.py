@@ -261,6 +261,18 @@ class ConsoleJobs:
         raise TimeoutError('Source task still pending; inspect retained task '+task)
 
     def install_source(self,connection,record):
+        # Resolve all local helper requirements before the first remote write.
+        # Appliance builds carry their own commit-matched helper; a damaged
+        # bundle must never silently select a different GitHub release.
+        bundled=self.bundled_native_helper()
+        if bundled:
+            if connection.settings()['source_mode']!='ssh':
+                raise ValueError('Bundled source tools require direct Windows OpenSSH; select SSH source mode')
+            helper,helper_hash,helper_size=bundled
+            helper_url=None
+        else:
+            helper_url,helper_hash,helper_size=self.native_helper_release()
+            helper=None
         root=connection.settings()['source_tools']
         repo=Path(__file__).resolve().parents[1]
         files=[repo/'hyperv/HyperV2PVE.psm1',*[repo/'hyperv/scripts'/name for name in
@@ -276,18 +288,16 @@ class ConsoleJobs:
                 connection.powershell('$f=[IO.File]::Open('+q(remote)+',[IO.FileMode]::Append);try{$b=[Convert]::FromBase64String('+q(encoded)+');$f.Write($b,0,$b.Length)}finally{$f.Dispose()}')
             actual=connection.powershell('[Console]::Write((Get-FileHash -LiteralPath '+q(remote)+' -Algorithm SHA256).Hash.ToLowerInvariant())').strip()
             if actual!=hashlib.sha256(data).hexdigest():raise ValueError('Source tool transfer hash differs')
-        self.stage(record,'Resolving and verifying Windows x64 helper release')
-        helper_url,helper_hash,helper_size=self.native_helper_release()
         helper_path=connection.settings()['native_helper']
         remote_temp=helper_path+'.'+record['id']+'.tmp'
         q=connection.literal
         connection.powershell("if([Environment]::Is64BitOperatingSystem -ne $true){throw 'The native RCT helper requires 64-bit Windows'};New-Item -ItemType Directory -Path (Split-Path "+q(helper_path)+") -Force|Out-Null")
         existing=connection.powershell("if(Test-Path -LiteralPath "+q(helper_path)+"){[Console]::Write((Get-FileHash -LiteralPath "+q(helper_path)+" -Algorithm SHA256).Hash.ToLowerInvariant())}").strip()
-        helper=None
         if existing!=helper_hash:
             if connection.settings()['source_mode']=='ssh':
-                self.stage(record,'Downloading and hashing self-contained helper on appliance')
-                helper=self.download_native_helper(helper_url,helper_hash,helper_size)
+                if helper is None:
+                    self.stage(record,'Downloading and hashing self-contained helper on appliance')
+                    helper=self.download_native_helper(helper_url,helper_hash,helper_size)
             else:
                 self.stage(record,'Downloading and verifying native helper from Hyper-V guest')
             if helper is not None:
@@ -308,7 +318,37 @@ class ConsoleJobs:
             if expected!=helper_hash:raise ValueError('Native helper transfer hash differs; temporary file retained for inspection')
             connection.powershell('Move-Item -LiteralPath '+q(remote_temp)+' -Destination '+q(helper_path)+' -Force')
         return {'installed':len(files),'native_helper':helper_path,'native_helper_sha256':helper_hash,
-                'native_helper_changed':existing!=helper_hash,'helper_transport':'verified appliance SCP' if helper is not None else 'already current'}
+                'native_helper_changed':existing!=helper_hash,'helper_transport':'verified appliance SCP' if existing!=helper_hash else 'already current'}
+
+    def bundled_native_helper(self):
+        """Verify the immutable release bundle, or retain legacy release lookup.
+
+        Only absence of the entire bundle permits legacy behavior. Manifest
+        names never control paths. Incomplete, linked or modified artifacts
+        fail before any source-host changes. The installer owns this directory.
+        """
+        directory=Path(__file__).resolve().parent/'native-helper'
+        if not directory.exists() and not directory.is_symlink():return None
+        executable=directory/self.helper_asset_name
+        manifest=directory/'manifest.json'
+        if directory.is_symlink() or executable.is_symlink() or manifest.is_symlink():
+            raise ValueError('Native helper bundle must not contain symlinks')
+        try:
+            metadata=json.loads(manifest.read_text())
+            digest=metadata['sha256'];size=metadata['size'];commit=metadata['source_commit']
+            if (not isinstance(digest,str) or len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest)
+                    or type(size) is not int or not 2<=size<=128*1024*1024
+                    or not isinstance(commit,str) or len(commit)!=40 or any(c not in '0123456789abcdef' for c in commit)):
+                raise ValueError('Invalid native helper manifest')
+            if executable.stat().st_size!=size:raise ValueError('Native helper bundle size mismatch')
+            with executable.open('rb') as stream:
+                if stream.read(2)!=b'MZ':raise ValueError('Native helper bundle is not a Windows executable')
+                stream.seek(0)
+                if hashlib.file_digest(stream,'sha256').hexdigest()!=digest:
+                    raise ValueError('Native helper bundle SHA256 mismatch')
+        except (OSError,KeyError,TypeError,json.JSONDecodeError) as error:
+            raise ValueError('Incomplete or invalid native helper bundle') from error
+        return executable,digest,size
 
     def native_helper_release(self):
         """Resolve the x64 helper and its digest from the canonical latest release.

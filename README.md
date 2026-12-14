@@ -2,6 +2,12 @@
 
 `hv2pve` is a staged Hyper-V to Proxmox VE migration toolkit designed for low-downtime cutovers with a rollback window.
 
+**Deploy the web appliance:** create an Ubuntu Server 24.04 amd64 VM, clone
+your fork's maintained `harden-delta-cutover` branch, then run
+`sudo bash install/bootstrap-console.sh`. It builds the UI and Windows helper,
+configures HTTPS and prints the URL for first-account setup.
+See [fresh-VM deployment and fork instructions](docs/appliance-deployment.md).
+
 The project intentionally treats migration as a state machine rather than a one-shot VHDX conversion:
 
 ```text

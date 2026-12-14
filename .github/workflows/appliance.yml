@@ -1,0 +1,25 @@
+name: Appliance bootstrap
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['install/**', 'controller/**', 'native/**', 'ui/**', 'hyperv/**', 'tests/appliance_smoke.py', 'tests/test_bootstrap.py', '.github/workflows/appliance.yml']
+  push:
+    branches: [harden-delta-cutover]
+    paths: ['install/**', 'controller/**', 'native/**', 'ui/**', 'hyperv/**', 'tests/appliance_smoke.py', '.github/workflows/appliance.yml']
+permissions:
+  contents: read
+jobs:
+  fresh-ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bootstrap disposable Ubuntu runner
+        run: sudo bash install/bootstrap-console.sh --hostname localhost --operator-network 127.0.0.1/32
+      - name: Verify commissioning and repeat installation
+        run: sudo --preserve-env=GITHUB_ACTIONS python3 tests/appliance_smoke.py
+      - name: Service diagnostics on failure
+        if: failure()
+        run: |
+          sudo systemctl status hv2pve-console nginx --no-pager || true
+          sudo journalctl -u hv2pve-console -u nginx -n 60 --no-pager
