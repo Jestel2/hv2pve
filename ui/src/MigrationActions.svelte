@@ -1,9 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { Migration, WorkspaceData } from './workspace-types';
+  import type { Migration, WorkspaceData, Submission } from './workspace-types';
+  import ActionReceipt from './ActionReceipt.svelte';
   import profiles from './guest-profiles.json';
-  let { migration, data, run, submit }: {
+  let { migration, data, run, submit, submission, submitting=false, requestBusy=false, connectionError='', sessionExpired=false, refresh, retrySubmission }: {
     migration: Migration; data: WorkspaceData;
+    submission?: Submission; submitting?: boolean; requestBusy?: boolean;
+    connectionError?: string; sessionExpired?: boolean;
+    refresh: () => Promise<void>; retrySubmission: (migrationId:string) => Promise<void>;
     run: (operation: () => Promise<void>) => Promise<void>;
     submit: (action: string, migration?: string, extra?: object) => Promise<any>;
   } = $props();
@@ -24,7 +28,7 @@
   let windows = $derived((migration.guest_profile || '').startsWith('windows'));
   let jobs = $derived((data.jobs || []).filter(j => j.migration_id === migration.id));
   let activeJob = $derived(jobs.find(j => ['QUEUED', 'RUNNING'].includes(j.status)));
-  let globallyBusy = $derived((data.jobs || []).some(j => ['QUEUED', 'RUNNING'].includes(j.status)));
+  let globallyBusy = $derived(requestBusy || submitting || Boolean(connectionError) || sessionExpired || submission?.state==='uncertain' || (data.jobs || []).some(j => ['QUEUED', 'RUNNING'].includes(j.status)));
   let recovery = $derived(jobs.find(j => ['FAILED', 'INTERRUPTED'].includes(j.status) && j.recovery_required));
   let blocked = $derived(Boolean(recovery));
   let rejectedBaseline = $derived(jobs.some(j => j.recovery_resolved?.kind === 'baseline-consistency-rejected'));
@@ -35,7 +39,7 @@
   let guestPassed = $derived(!windows || (guest?.passed && guest.sequence === w?.sequence));
   let elapsed = $derived(activeJob ? Math.max(0, Math.floor((now - Date.parse(activeJob.started_at || activeJob.created_at)) / 1000)) : 0);
   let title = $derived(activeJob?.stage || (recovery ? (rejection ? 'Choose how to recover this capture' : recovery.source_terminal_failure ? 'Capture failed' : 'Inspect before continuing') : w?.title || 'Migration operations'));
-  let status = $derived(activeJob ? 'Running' : recovery ? 'Blocked' : ['CLOSED', 'ROLLED_BACK', 'CUTOVER_COMPLETE'].includes(migration.phase) ? 'Complete' : 'Waiting for your action');
+  let status = $derived(submission?.state==='sending' ? 'Sending request' : connectionError || sessionExpired ? 'Status unavailable' : submission?.state==='uncertain' ? 'Check submission' : activeJob ? (activeJob.status==='QUEUED'?'Queued':'Running') : recovery ? 'Blocked' : ['CLOSED', 'ROLLED_BACK', 'CUTOVER_COMPLETE'].includes(migration.phase) ? 'Complete' : 'Waiting for your action');
   let preflight = $derived(jobs.find(j => j.action === 'preflight' && j.status === 'SUCCEEDED')?.result);
   const cutoverChecks = [
     ['source-normal', 'The source has completed setup and ordinary sign-in.'],
@@ -76,8 +80,10 @@
       {/each}
     </ol>
   {/if}
-  <section class="current-operation" aria-label="Current migration phase">
+  <section class="current-operation" aria-label="Current migration phase" aria-busy={submission?.state==='sending'}>
     <div class="operation-heading"><div><div class="eyebrow">{w?.scope === 'production' ? 'PRODUCTION MIGRATION' : 'STAGED MIGRATION'}</div><h3>{title}</h3></div><span class="flow-status" class:running={Boolean(activeJob)} class:blocked class:complete={status === 'Complete'}>{status}</span></div>
+    <ActionReceipt {submission} {jobs} disabled={requestBusy||submitting||sessionExpired} retry={() => run(() => retrySubmission(migration.id))}/>
+    {#if connectionError || sessionExpired}<div class="action-receipt receipt-error" role="alert"><strong>{sessionExpired?'Sign in required':'Status updates unavailable'}</strong><p>{sessionExpired?'Your session expired. Sign in again to see current progress.':connectionError}</p>{#if sessionExpired}<a class="secondary" href="/">Sign in again</a>{:else}<button class="secondary" disabled={requestBusy||submitting} onclick={() => run(refresh)}>Refresh status</button>{/if}</div>{/if}
     {#if w}<div class="operation-facts"><span>Source <strong>{w.source_state}</strong></span><span>Destination <strong>{migration.destination_vmid ? `VM ${migration.destination_vmid} · ${w.destination_powered_on ? 'running' : 'stopped'}` : 'Not created'}</strong></span><span>Verified sync <strong>{w.sequence}</strong></span></div><p class="flow-caption">Recorded controller state · {date(migration.updated_at)}</p>{/if}
     {#if activeJob}
       <div class="running-operation" role="status" aria-live="polite"><progress aria-label="Migration operation running"></progress><p>{Math.floor(elapsed / 60)}m {elapsed % 60}s elapsed · Checkpoints are saved as operations finish.</p></div><p>You can leave this page and return. The server owns the job.</p>
@@ -91,8 +97,9 @@
     {:else if migration.phase === 'BASELINE_READY'}
       <p>The baseline is recorded. Confirm source preparation before creating the isolated destination.</p><fieldset class="checkpoint-checks"><legend>Preparation checkpoint</legend>{#each profiles.find(p => p.id === migration.guest_profile)?.checks || [] as check}<label><input type="checkbox" value={check} bind:group={preparation}/>{check.replaceAll('-', ' ')}</label>{/each}</fieldset><button class="primary" disabled={disabled || !migration.guest_profile || preparation.length !== profiles.find(p => p.id === migration.guest_profile)?.checks.length} onclick={() => act('seed', {checks: preparation})}>Create isolated destination</button>
     {:else if migration.phase === 'SEEDED'}
-      <p>Start the clone on its isolated network. Verify ordinary sign-in and the workload; Windows checks are available below.</p><div class="flow-actions"><button class="primary" disabled={disabled || w?.destination_powered_on} onclick={() => act('test-start')}>Start isolated test</button><button class="secondary" disabled={disabled || !w?.destination_powered_on} onclick={() => act('test-stop')}>Stop isolated test</button></div>
-      <fieldset class="checkpoint-checks"><legend>Isolated validation checkpoint</legend><label><input type="checkbox" bind:checked={boot}/>I verified ordinary sign-in and the destination boot.</label><label><input type="checkbox" bind:checked={application}/>I verified the application and its data.</label></fieldset><button class="primary" disabled={disabled || w?.destination_powered_on !== false || !boot || !application || !guestPassed} onclick={() => act('mark-tested', {checks: ['guest-boot', 'application']})}>Record isolated validation</button>{#if w?.destination_powered_on !== false}<p class="flow-caption">Stop the isolated test after checking the guest, then record validation.</p>{/if}{#if !guestPassed}<p class="flow-caption">A passing Windows inspection is also required.</p>{/if}
+      <p>Verify ordinary sign-in and the workload on the isolated clone, then stop it before recording validation.</p>
+      <div class="flow-actions">{#if w?.destination_powered_on}<button class="primary" disabled={disabled} onclick={() => act('test-stop')}>{submission?.state==='sending' && submission.action==='test-stop'?'Sending stop request…':'Stop isolated test'}</button>{:else}<button class="secondary" disabled={disabled || w?.destination_powered_on!==false} onclick={() => act('test-start')}>Start isolated test</button>{/if}</div>
+      <fieldset class="checkpoint-checks"><legend>Isolated validation checkpoint</legend><label><input type="checkbox" bind:checked={boot}/>I verified ordinary sign-in and the destination boot.</label><label><input type="checkbox" bind:checked={application}/>I verified the application and its data.</label></fieldset><p class="checkpoint-next" role="status">{Number(boot)+Number(application)} of 2 checks selected. {w?.destination_powered_on!==false?'Next: Stop isolated test.':!boot||!application?'Confirm both guest checks to continue.':!guestPassed?'Next: Complete the Windows inspection.':'Ready to record isolated validation.'}</p><button class="primary" disabled={disabled || w?.destination_powered_on !== false || !boot || !application || !guestPassed} onclick={() => act('mark-tested', {checks: ['guest-boot', 'application']})}>Record isolated validation</button>{#if w?.destination_powered_on !== false}<p class="flow-caption">Stop the isolated test after checking the guest, then record validation.</p>{/if}{#if !guestPassed}<p class="flow-caption">A passing Windows inspection is also required.</p>{/if}
     {:else if ['TESTED', 'SYNCING', 'CUTOVER_READY'].includes(migration.phase)}
       <p>Synchronize changes with the destination stopped. Test the latest image before scheduling source downtime.</p><div class="flow-actions"><button class="primary" disabled={disabled || w?.destination_powered_on} onclick={() => act('sync')}>Capture and apply sync</button><button class="secondary" disabled={disabled || w?.destination_powered_on} onclick={() => act('test-start')}>Start isolated test</button><button class="secondary" disabled={disabled || !w?.destination_powered_on} onclick={() => act('test-stop')}>Stop isolated test</button></div>
       {#if migration.validation.last_sync_verified}<details class="flow-details"><summary>Prepare cutover</summary><p>Source shutdown, final sync and activation remain separate checkpoints.</p><label>Cutover scope<select aria-label="Cutover scope" bind:value={scope}><option value="isolated-rehearsal">Isolated rehearsal</option><option value="production" disabled={!w?.production_qualified}>Production migration{!w?.production_qualified ? ' — qualification required' : ''}</option></select></label><p class="flow-caption">An isolated rehearsal requires live proof of both bridges and the source switch.</p><fieldset class="checkpoint-checks"><legend>Cutover readiness</legend>{#each cutoverChecks as [id, text]}<label><input type="checkbox" value={id} bind:group={checks}/>{text}</label>{/each}</fieldset><label class="confirm-name">Confirm source name<input aria-label="Confirm cutover source" bind:value={confirm} placeholder={migration.name} autocomplete="off"/></label><button class="primary" disabled={disabled || !named || checks.length !== cutoverChecks.length || w?.destination_powered_on || !guestPassed} onclick={() => confirmed('authorize-cutover', {scope, checks})}>Authorize staged cutover</button>{#if w?.destination_powered_on}<p class="flow-caption">Stop the isolated destination before authorization.</p>{/if}{#if !guestPassed}<p class="flow-caption">Inspect Windows on the latest synchronized image first.</p>{/if}</details>{/if}

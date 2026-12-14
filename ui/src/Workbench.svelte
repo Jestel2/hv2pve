@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { WorkspaceData, Environment, Preflight } from './workspace-types';
+  import type { WorkspaceData, Environment, Preflight, Submission, ConsoleJob } from './workspace-types';
   import profiles from './guest-profiles.json';
   import { onMount } from 'svelte';
   import ConsoleSetup from './ConsoleSetup.svelte';
@@ -19,7 +19,13 @@
   let report = $state<Preflight | null>(null);
   let form = $state<Environment>({name:'',description:'',hyperv_host:'',proxmox_host:'',proxmox_node:'',storage:'',test_vnet:'',production_vnet:''});
   let editing = $state(false);
-  const uncertainRequests = new Map<string,string>();
+  const uncertainRequests = new Map<string,{action:string;migrationId?:string;extra:object;requestId:string}>();
+  let submissions = $state<Record<string,Submission>>({});
+  let submitting = $state(false);
+  let connectionError = $state('');
+  let sessionExpired = $state(false);
+  let refreshVersion = 0;
+  let refreshInFlight:Promise<void>|null=null;
   let activeJobs = $derived((data.jobs||[]).some(j=>['QUEUED','RUNNING'].includes(j.status)));
   onMount(() => { const timer=setInterval(()=>{if(data.console)refresh().catch(()=>{});},3000);return()=>clearInterval(timer); });
   function newRequestId() {
@@ -32,11 +38,37 @@
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
   async function submit(action:string,migrationId?:string,extra:object={}) {
-    const key=action+':'+(migrationId||'environment');
-    const requestId=uncertainRequests.get(key)||newRequestId();
-    uncertainRequests.set(key,requestId);
-    const job=await request('/api/jobs',{action,...(migrationId?{migration_id:migrationId}:{}),request_id:requestId,...extra});
-    uncertainRequests.delete(key);await refresh();message=`${action.replaceAll('-',' ')} submitted. Follow the current phase for progress.`;return job;
+    if (submitting) return; // Synchronous guard covers clicks before Svelte paints disabled controls.
+    const key=migrationId||'environment';
+    const pending=uncertainRequests.get(key);
+    if (pending && (pending.action!==action || JSON.stringify(pending.extra)!==JSON.stringify(extra)))
+      throw new Error('Check the unconfirmed request before submitting another action.');
+    const intent=pending||{action,migrationId,extra:JSON.parse(JSON.stringify(extra)),requestId:newRequestId()};
+    uncertainRequests.set(key,intent);
+    submitting=true;submissions[key]={action,state:'sending'};
+    let job:ConsoleJob;
+    try {
+      job=await request('/api/jobs',{action,...(migrationId?{migration_id:migrationId}:{}),request_id:intent.requestId,...intent.extra});
+      uncertainRequests.delete(key);submissions[key]={action,state:'accepted',job};
+      // An older polling response must not erase the accepted job acknowledgment.
+      refreshVersion++;
+      onupdate({...data,jobs:[job,...(data.jobs||[]).filter(j=>j.id!==job.id)]});
+    } catch (e) {
+      const rejected=e instanceof RequestError && [400,401,403,404,409,422].includes(e.status);
+      if (rejected) uncertainRequests.delete(key);
+      submissions[key]={action,state:rejected?'rejected':'uncertain',message:e instanceof Error?e.message:'No server acknowledgment received'};
+      throw e;
+    } finally { submitting=false; }
+    // Losing the status refresh does not turn an accepted operation into a failed submission.
+    // Drain any pre-submission poll, then fetch state newer than the receipt.
+    if (refreshInFlight) { try { await refreshInFlight; } catch {} }
+    try { await refresh(); } catch {}
+    message=`${action.replaceAll('-',' ')} accepted. Follow its status in the migration panel.`;
+    return job;
+  }
+  async function retrySubmission(migrationId:string) {
+    const intent=uncertainRequests.get(migrationId);
+    if (intent) await submit(intent.action,intent.migrationId,intent.extra);
   }
   $effect(() => { if (!editing) form = { ...data.environment }; });
   $effect(() => {
@@ -48,16 +80,32 @@
   let rows = $derived(data.migrations.filter(m => `${m.name} ${m.host} ${m.phase}`.toLowerCase().includes(query.toLowerCase())));
   let selected = $derived(data.migrations.find(m => m.id === selectedId));
   const date = (value: string | null) => value ? new Date(value).toLocaleString('en-GB', {timeZone:'UTC',hour12:false}) + ' UTC' : 'No observation';
+  class RequestError extends Error { status:number; constructor(message:string, status:number) { super(message); this.status=status; } }
   async function request(path: string, payload?: object) {
-    const response = await fetch(path, payload ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)} : undefined);
+    const response = await fetch(path, {signal:AbortSignal.timeout(15000),...(payload ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)} : {})});
+    if (response.status===401) sessionExpired=true;
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'Request failed');
+    if (!response.ok) throw new RequestError(response.status===401?'Your session expired. Sign in again to continue.':result.error || 'Request failed',response.status);
     return result;
   }
   async function refresh() {
-    onupdate(await request('/api/workspace'));
+    // Coalesce polls so a slow/unreachable server cannot accumulate requests or
+    // continually invalidate the timeout that should warn the operator.
+    if (refreshInFlight) return refreshInFlight;
+    const version=++refreshVersion;
+    refreshInFlight=(async () => {
+      try {
+        const latest=await request('/api/workspace');
+        if(version===refreshVersion){onupdate(latest);connectionError='';sessionExpired=false;}
+      } catch(e) {
+        if(version===refreshVersion) connectionError=e instanceof Error?e.message:'Status updates unavailable';
+        throw e;
+      } finally { refreshInFlight=null; }
+    })();
+    return refreshInFlight;
   }
   async function run(operation: () => Promise<void>) {
+    if (busy) return;
     busy = true; error = ''; message = '';
     try { await operation(); } catch (e) { error = e instanceof Error ? e.message : 'Request failed'; }
     finally { busy = false; }
@@ -66,6 +114,7 @@
 
 <div class="workbench">
   <div class="workbench-toolbar"><span class="subtle">Inventory observed · {date(data.inventory.observed_at)}</span><button class="secondary" disabled={busy} onclick={() => run(async () => { await refresh(); message = 'Latest inventory observation and migration states loaded.'; })}>↻ Refresh data</button></div>
+  {#if connectionError && !selected}<p class="workspace-error" role="alert">Status updates unavailable: {connectionError} {#if sessionExpired}<a href="/">Sign in again</a>{/if}</p>{/if}
   {#if error}<p class="workspace-error" role="alert">{error}</p>{/if}
   {#if message}<p class="workspace-message" role="status">{message}</p>{/if}
   {#if data.console && !data.environment.name}<p class="workspace-message">Start with your environment name and host addresses. Connect the hosts, then discover storage and networks.</p>{/if}
@@ -82,7 +131,7 @@
     {#if creating}<section class="detail create-panel"><h2>Create migration</h2><p>Select an observed source, guest profile and unique Proxmox destination name. This creates a controller record; it does not touch either VM.</p><form onsubmit={(event) => {event.preventDefault(); run(async () => {const result=await request('/api/migrations',{source_id:sourceId,guest_profile:profile||null,destination_name:destinationName.trim()});selectedId=result.id;report=null;creating=false;await refresh();message='Migration created from observed inventory.';});}}><div class="settings-grid"><label>Source VM<select aria-label="Source VM" required bind:value={sourceId}><option value="">Select a source VM</option>{#each data.inventory.sources as source}<option value={source.id}>{source.name} · {source.host}</option>{/each}</select></label><label>Guest profile<select aria-label="Guest profile" bind:value={profile}><option value="">Choose before creating destination</option>{#each profiles as p}<option value={p.id}>{p.name}</option>{/each}</select></label><label>Proxmox destination name<input aria-label="Proxmox destination name" required minlength="1" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9_.-]*" bind:value={destinationName} oninput={() => destinationNameEdited=true} placeholder="Unique destination VM name" /></label></div><div class="form-footer"><span class="subtle">Profile selection does not attest guest preparation. Storage and networks are selected in Environment settings.</span><button class="primary" disabled={busy||!sourceId||!destinationName.trim()}>Create migration record</button></div></form></section>{/if}
     <div class="toolbar"><label class="search"><span aria-hidden="true">⌕</span><input aria-label="Search controller migrations" placeholder="Search migrations…" bind:value={query}/></label><a class="text-button" href="?demo=1">View lab evidence →</a></div>
     <section class="queue" aria-label="Controller migration queue"><div class="queue-labels"><span>Virtual machine</span><span>Destination</span><span>Stage</span><span>Readiness</span></div>{#each rows as migration}<button class="queue-row" class:selected={selectedId === migration.id} onclick={() => {selectedId=selectedId === migration.id?'':migration.id;report=null;}}><span class="vm-cell"><span class="vm-icon">▱</span><span><strong>{migration.name}</strong><small>{migration.host} · {migration.disk_count} disk(s)</small></span></span><span class="destination">{migration.destination_vmid ? `VM ${migration.destination_vmid}` : (migration.destination_name || 'Not allocated')}</span><span class="stage">{migration.phase.replaceAll('_',' ').toLowerCase()}</span><span class="subtle">{migration.workflow?.completion ? migration.workflow.completion.outcome.replaceAll('_',' ').toLowerCase() : migration.workflow?.title || (migration.validation.baseline_verified ? 'Baseline recorded' : 'Baseline pending')}</span></button>{:else}<div class="empty"><strong>{query ? 'No migrations match' : 'No migration records yet'}</strong><p>{query ? 'Try a different search.' : 'Create a record from the observed source inventory.'}</p></div>{/each}</section>
-    {#if selected}<section class="detail"><div class="detail-heading"><div><div class="eyebrow">MIGRATION DETAILS</div><h2>{selected.name}</h2></div><button class="secondary" disabled={busy} onclick={() => run(async () => {report=await request(`/api/migrations/${selected!.id}/preflight`);})}>Inspect preflight</button></div><div class="workspace-state"><p>{selected.phase.replaceAll('_',' ').toLowerCase()} <span class="note-divider">·</span> Updated {date(selected.updated_at)}</p><div class="state-facts"><span>{selected.processor_count} vCPU</span><span>{selected.memory_startup_bytes / 1073741824} GiB RAM</span><span>Generation {selected.generation}</span><span>{selected.guest_profile || 'Choose before destination creation'}</span></div>{#if data.console}<MigrationActions migration={selected} {data} {run} {submit}/>{:else}<p>No destination allocation or execution is performed from this workspace yet.</p>{/if}
+    {#if selected}<section class="detail"><div class="detail-heading"><div><div class="eyebrow">MIGRATION DETAILS</div><h2>{selected.name}</h2></div><button class="secondary" disabled={busy} onclick={() => run(async () => {report=await request(`/api/migrations/${selected!.id}/preflight`);})}>Inspect preflight</button></div><div class="workspace-state"><p>{selected.phase.replaceAll('_',' ').toLowerCase()} <span class="note-divider">·</span> Updated {date(selected.updated_at)}</p><div class="state-facts"><span>{selected.processor_count} vCPU</span><span>{selected.memory_startup_bytes / 1073741824} GiB RAM</span><span>Generation {selected.generation}</span><span>{selected.guest_profile || 'Choose before destination creation'}</span></div>{#if data.console}<MigrationActions migration={selected} {data} {run} {submit} submission={submissions[selected.id]} requestBusy={busy} {submitting} {connectionError} {sessionExpired} {refresh} {retrySubmission}/>{:else}<p>No destination allocation or execution is performed from this workspace yet.</p>{/if}
       {#if report}<div class="preflight-report"><h3>Preflight report</h3>{#each report.checks as check}<div class="gate"><span class:passed={check.passed} class="gate-icon">{check.passed?'✓':'—'}</span><div><strong>{check.name}</strong><p>{check.detail}</p></div><span class="subtle">{check.passed?'Passed':'Blocked'}</span></div>{/each}{#if report.guest_preparation}<h3 class="preparation-title">{report.guest_preparation.profile.name} preparation</h3>{#each report.guest_preparation.blockers as blocker}<p>{blocker}</p>{/each}{/if}<p class="preflight-note">{report.note}</p></div>{/if}
       <details class="flow-details"><summary>State history</summary>{#each selected.history as event}<p class="history-line">{event.event.replaceAll('_',' ')} <small>{date(event.at)}</small></p>{/each}</details></div></section>{/if}
   {:else if view === 'Infrastructure'}

@@ -23,3 +23,12 @@ button.brand{border:0;background:none}button.brand:hover{opacity:.85}
 @media(max-width:1000px){.phase-track{grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}.operation-heading{flex-wrap:wrap}}@media(max-width:760px){.phase-track{grid-template-columns:1fr 1fr;gap:18px 12px}.phase-track li{flex-direction:row;align-items:center;gap:9px}.phase-number{flex-shrink:0}.current-operation{padding:18px}.operation-heading h3{font-size:18px}.operation-facts{gap:12px;flex-direction:column}.flow-actions{align-items:stretch;flex-direction:column}.flow-actions button{width:100%}.checkpoint-record{flex-direction:column;gap:2px}.detail-state{float:none;display:block;margin-top:6px}.job-detail summary span{float:none;margin-left:10px}}
 
 .report-download{display:inline-block;text-decoration:none;margin-top:14px}
+
+/* Keep acknowledgment next to the action; checkbox rows are full click targets. */
+.action-receipt{margin:16px 0;padding:12px 14px;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:6px;background:var(--surface);font-size:12px;overflow-wrap:anywhere}
+.action-receipt strong{display:block;color:var(--text)}
+.action-receipt p{margin:6px 0;line-height:1.6}
+.action-receipt small{color:var(--text-secondary)}
+.receipt-error{border-left-color:var(--pending);background:var(--pending-soft)}
+.checkpoint-next{font-weight:600;color:var(--text)}
+.checkpoint-checks label,.checkpoint-label{min-height:40px;padding:8px 0;margin:0;cursor:pointer}
