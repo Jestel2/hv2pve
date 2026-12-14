@@ -48,6 +48,6 @@ def require(root, state, action, reserved=0):
 
 
 def require_transfer(root, length):
-    if type(length) is not int or length <= 0: raise ValueError('Invalid transfer length')
+    if type(length) is not int or length < 0: raise ValueError('Invalid transfer length')
     if shutil.disk_usage(root).free < length + 2*GIB:
         raise ValueError('Not enough appliance space for this transfer plus 2 GiB reserve; clean up old migrations or expand staging storage')

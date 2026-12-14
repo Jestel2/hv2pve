@@ -197,6 +197,12 @@ class CapacityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'logical size'):
                 capacity.require('/fixture',SimpleNamespace(source={'disks':[{}]}),'baseline')
 
+    def test_unchanged_disk_allows_an_empty_delta_payload(self):
+        with patch('capacity.shutil.disk_usage',return_value=SimpleNamespace(free=3*capacity.GIB)):
+            capacity.require_transfer('/fixture',0)
+            for size in (-1,True,'0'):
+                with self.assertRaises(ValueError):capacity.require_transfer('/fixture',size)
+
     def test_transfer_rechecks_actual_available_bytes(self):
         with patch('capacity.shutil.disk_usage',return_value=SimpleNamespace(free=3*capacity.GIB)):
             with self.assertRaisesRegex(ValueError,'Not enough'):capacity.require_transfer('/fixture',2*capacity.GIB)
