@@ -276,7 +276,11 @@ def main():
         write_file(MARKER,json.dumps({'endpoint':config,'status':'installing'})+'\n')
     print('[1/5] Installing Ubuntu packages',flush=True)
     run(['apt-get','update']);run(['apt-get','install','-y',*PACKAGES],env={**os.environ,'DEBIAN_FRONTEND':'noninteractive'})
-    subprocess.run(['systemctl','enable','--now','qemu-guest-agent'],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    # A generic Linux VM/CI runner may have no virtio guest-agent channel.
+    # Do not wait for a missing device; Proxmox exposes it when enabled.
+    subprocess.run(['systemctl','enable','qemu-guest-agent'],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    if Path('/dev/virtio-ports/org.qemu.guest_agent.0').exists():
+        subprocess.run(['systemctl','start','qemu-guest-agent'],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     if subprocess.run(['id',BUILD_USER],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
         run(['useradd','--system','--create-home','--home-dir','/var/cache/hv2pve-build','--shell','/usr/sbin/nologin',BUILD_USER])
     with tempfile.TemporaryDirectory(prefix='hv2pve-build-',dir='/var/tmp') as temporary:

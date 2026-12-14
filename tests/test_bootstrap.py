@@ -107,6 +107,38 @@ class BundledHelperTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'OpenSSH'):self.jobs.install_source(connection,{'id':'test'})
         connection.powershell.assert_not_called()
 
+    def test_source_install_transfers_bundle_without_github(self):
+        # Exercise the whole source preparation path with a fake remote shell.
+        # All source scripts share one fixture payload, making each transfer
+        # hash check meaningful without running PowerShell on a real host.
+        root=self.directory.parent
+        for name in ('HyperV2PVE.psm1','scripts/rct-baseline.ps1','scripts/native-sync.ps1',
+                     'scripts/native-delta.ps1','scripts/console-baseline.ps1'):
+            script=root/'hyperv'/name;script.parent.mkdir(parents=True,exist_ok=True)
+            script.write_bytes(b'fixture-source-script')
+        script_hash=hashlib.sha256(b'fixture-source-script').hexdigest()
+        connection=Mock();connection.literal=lambda value:repr(value)
+        connection.settings.return_value={'source_mode':'ssh','source_tools':'C:\\Tools','native_helper':'C:\\Tools\\helper.exe'}
+        connection.endpoint.return_value=('windows.example.org','operator',22)
+        connection.identity=root/'identity';connection.known_hosts=root/'known_hosts'
+
+        def powershell(command):
+            if 'if(Test-Path' in command:return ''
+            if 'Get-FileHash' in command:
+                return self.metadata['sha256'] if 'helper.exe.test.tmp' in command else script_hash
+            return ''
+
+        connection.powershell.side_effect=powershell;self.jobs.stage=Mock()
+        with patch.object(self.jobs,'bundled_native_helper',return_value=(self.exe,self.metadata['sha256'],self.metadata['size'])), \
+                patch('console_ops.__file__',str(root/'controller/console_ops.py')), \
+                patch.object(self.jobs,'native_helper_release',side_effect=AssertionError('No release lookup')), \
+                patch.object(self.jobs,'download_native_helper',side_effect=AssertionError('No download')), \
+                patch.object(console_ops.Connections,'checked') as transfer:
+            result=self.jobs.install_source(connection,{'id':'test'})
+        self.assertTrue(result['native_helper_changed'])
+        self.assertEqual(result['helper_transport'],'verified appliance SCP')
+        self.assertIn(str(self.exe),transfer.call_args.args[0])
+
     def test_bundle_missing_manifest_never_falls_back(self):
         self.manifest.unlink()
         with self.assertRaisesRegex(ValueError,'Incomplete'):self.jobs.bundled_native_helper()
