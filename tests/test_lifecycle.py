@@ -143,12 +143,23 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.lab.source_state,'Off')
         self.execute('restart-source');self.execute('record-rollback',checks=list(VALIDATION_CHECKS))
         self.assertEqual(self.flow.state().phase,'ROLLED_BACK')
+
         summary=self.execute('close-migration')
         self.assertEqual(self.flow.state().phase,'CLOSED')
         self.assertEqual(summary['scope'],'isolated-rehearsal')
         self.assertFalse(summary['production_qualified'])
         self.assertEqual(self.lab.events,['source-stop','network','destination-start','destination-stop','snapshot','network','source-start'])
         self.assertTrue((self.root/'artifacts'/self.id/'completion.json').exists())
+
+    def test_cutover_accepts_already_stopped_source_without_restarting_it(self):
+        self.lab.source_state='Off'
+        self.authorize();self.execute('stop-source')
+        self.assertEqual(self.lab.source_state,'Off')
+        self.assertNotIn('source-start',self.lab.events)
+
+    def test_cutover_rejects_transitional_source_power_state(self):
+        self.lab.source_state='Stopping'
+        with self.assertRaisesRegex(ValueError,'already safely off'):self.authorize()
 
     def test_production_cannot_use_unqualified_profile_or_rehearsal_authorization(self):
         with self.assertRaises(SafetyError):self.execute('authorize-cutover',scope='production',checks=list(CUTOVER_CHECKS))

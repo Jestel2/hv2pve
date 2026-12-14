@@ -1,5 +1,6 @@
 // Operator-facing names stay stable across submission, progress and history.
 const labels: Record<string, string> = {
+  'start-run': 'Guided migration', 'continue-run': 'Continue guided migration',
   'test-start': 'Start isolated test', 'test-stop': 'Stop isolated test',
   'mark-tested': 'Record isolated validation', preflight: 'Live preflight',
   baseline: 'Capture baseline', seed: 'Create isolated destination',

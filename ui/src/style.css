@@ -32,3 +32,5 @@ button.brand{border:0;background:none}button.brand:hover{opacity:.85}
 .receipt-error{border-left-color:var(--pending);background:var(--pending-soft)}
 .checkpoint-next{font-weight:600;color:var(--text)}
 .checkpoint-checks label,.checkpoint-label{min-height:40px;padding:8px 0;margin:0;cursor:pointer}
+
+.guided-setup select{max-width:540px}.guided-setup label{display:block;margin-top:14px;font-size:12px}.guided-setup h4,.guided-checkpoint h4{font-size:16px;margin:20px 0 8px}.advanced-toggle{display:block;margin-top:24px}.guided-stages{list-style:none;padding:0}.guided-stages li{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-bottom:1px solid var(--line);font-size:12px}.guided-stages small{color:var(--text-secondary)}.guided-stages [aria-current=step]{color:var(--accent);font-weight:600}

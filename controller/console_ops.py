@@ -28,10 +28,11 @@ from guests import PROFILES
 from state import MigrationState, atomic_json, utc_now
 from lifecycle import Lifecycle, ACTIONS as LIFECYCLE_ACTIONS, CONFIRMED, file_hash
 from datetime import datetime, timezone
+import guided_run
 
 
 class ConsoleJobs:
-    actions={'discover','test-connections','prepare-source','preflight','baseline','seed','sync','test-start','test-stop','mark-tested','final-sync','inspect-recovery','resume-job','resolve-baseline-failure','select-guest-profile'} | LIFECYCLE_ACTIONS
+    actions={'discover','test-connections','prepare-source','preflight','baseline','seed','sync','test-start','test-stop','mark-tested','final-sync','inspect-recovery','resume-job','resolve-baseline-failure','select-guest-profile'} | LIFECYCLE_ACTIONS | guided_run.ACTIONS
     helper_release_api='https://api.github.com/repos/Jestel2/hv2pve/releases/latest'
     helper_asset_name='hv2pve-rct-win-x64.exe'
 
@@ -73,7 +74,7 @@ class ConsoleJobs:
 
     def list(self):
         values=[]
-        for record in self.records()[:100]:
+        for record in [r for r in self.records() if not r.get('guided_parent')][:100]:
             value=self.public_job(record)
             if record.get('recovery_required') and self.validation_rejection(record):
                 # Legacy jobs remain blocked until live inspection, but a
@@ -84,7 +85,7 @@ class ConsoleJobs:
 
     def submit(self,payload):
         allowed={'action','migration_id','request_id','consistency','checks','confirm','scope',
-                 'driver_iso','catalog_sha256','recovery_job','guest_profile'}
+                 'driver_iso','catalog_sha256','recovery_job','guest_profile','cutover_policy','run_id','gate'}
         if not isinstance(payload,dict) or set(payload)-allowed:
             raise ValueError('Unknown job fields')
         action=payload.get('action')
@@ -95,17 +96,18 @@ class ConsoleJobs:
         environment_action=action in {'discover','test-connections','prepare-source'}
         if environment_action and migration:raise ValueError('Environment job must not select a migration')
         state=None if environment_action else self.workspace.state(migration)
-        if 'consistency' in body and action!='baseline':raise ValueError('Consistency is only used by baseline')
+        if 'consistency' in body and action not in {'baseline','start-run'}:raise ValueError('Consistency is only used by baseline or run setup')
         if body.get('consistency','ApplicationConsistent') not in {'ApplicationConsistent','CrashConsistent'}:raise ValueError('Unknown consistency')
         if not isinstance(body.get('checks',[]),list) or any(not isinstance(c,str) for c in body.get('checks',[])):raise ValueError('Invalid preparation checks')
-        permitted={'confirm':CONFIRMED|{'final-sync','resume-job','resolve-baseline-failure'},'scope':{'authorize-cutover'},
+        permitted={'confirm':CONFIRMED|{'final-sync','resume-job','resolve-baseline-failure'}|guided_run.ACTIONS,'scope':{'authorize-cutover','start-run'},
                    'driver_iso':{'prepare-windows-hardware'},'catalog_sha256':{'install-windows-driver'},
                    'recovery_job':{'inspect-recovery','resume-job','resolve-baseline-failure'},
                    'guest_profile':{'select-guest-profile'},
-                   'checks':{'seed','mark-tested','authorize-cutover','record-cutover','begin-rollback','record-rollback'}}
+                   'checks':{'seed','mark-tested','authorize-cutover','record-cutover','begin-rollback','record-rollback'}|guided_run.ACTIONS,
+                   'cutover_policy':{'start-run'},'run_id':{'continue-run'},'gate':{'continue-run'}}
         for field,actions in permitted.items():
             if field in body and action not in actions:raise ValueError(field+' is not used by this operation')
-        if action in CONFIRMED|{'final-sync','resume-job','resolve-baseline-failure'} and body.get('confirm')!=state.source['vm_name']:
+        if action in CONFIRMED|{'final-sync','resume-job','resolve-baseline-failure'}|guided_run.ACTIONS and body.get('confirm')!=state.source['vm_name']:
             raise ValueError('Type the exact source VM name to confirm this stage')
         digest=hashlib.sha256(json.dumps(body,sort_keys=True).encode()).hexdigest()
         with self.mutex:
@@ -120,6 +122,19 @@ class ConsoleJobs:
             if key in self.active or (environment_action and self.active) or 'environment' in self.active:
                 raise ValueError('A conflicting job is already running')
             settings=self.connections.settings();environment=self.workspace.environment()
+            owner=next((r for r in records if r.get('guided') and r.get('migration_id')==migration and r['status']!='SUCCEEDED'),None)
+            if owner and action not in {'continue-run','inspect-workflow','inspect-guest','inspect-recovery','resume-job'}:
+                raise ValueError('This migration belongs to a guided run; continue or inspect that run')
+            if owner and action in {'inspect-recovery','resume-job'} and body.get('recovery_job')!=owner['id']:
+                raise ValueError('Inspect or resume the owning guided run')
+            if action=='continue-run':
+                if not owner or body.get('run_id')!=owner['id']:raise ValueError('Select the current guided run')
+                guided_run.continue_run(owner,body,settings,environment,state)
+                owner.setdefault('recovery_requests',[]).append({'request_id':request_id,'digest':digest})
+                self.stage(owner,'Continuing verified checkpoint')
+                submitted=self.public_job(owner);self.active.add(key)
+                self.pool.submit(self.run,owner,owner['request'],settings,environment,key)
+                return submitted
             if action=='resume-job':
                 original=next((r for r in records if r['id']==body.get('recovery_job') and r['migration_id']==migration),None)
                 if not original or original['status'] not in {'FAILED','INTERRUPTED'} or not original.get('request'):
@@ -144,6 +159,7 @@ class ConsoleJobs:
             record={'id':str(uuid.uuid4()),'request_id':request_id,'digest':digest,'migration_id':migration,
                     'action':action,'status':'QUEUED','stage':'Queued','created_at':utc_now(),'error':None,
                     'request':body,'settings':settings,'environment':environment}
+            if action=='start-run':record['guided']=guided_run.make_plan(state,body)
             atomic_json(self.directory/(record['id']+'.json'),record)
             submitted=self.public_job(record);self.active.add(key)
             self.pool.submit(self.run,record,body,settings,environment,key)
@@ -151,6 +167,11 @@ class ConsoleJobs:
 
     def stage(self,record,text):
         record.update(stage=text);atomic_json(self.directory/(record['id']+'.json'),record)
+        parent=getattr(self.current,'parent',None)
+        if parent and record.get('guided_parent')==parent['id']:
+            parent['guided']['steps'][parent['guided']['cursor']]['status']=record['status']
+            parent['stage']=record['action'].replace('-',' ')+' · '+text
+            atomic_json(self.directory/(parent['id']+'.json'),parent)
 
     def cli(self,*args):
         """Own one CLI invocation and consume its durable exit receipt on resume.
@@ -397,14 +418,18 @@ class ConsoleJobs:
             raise ValueError('Transfer size or SHA256 differs; partial retained')
         temporary.replace(target)
 
-    def run(self,record,body,settings,environment,key):
+    def run(self,record,body,settings,environment,key,parent=None):
         connection=Connections(self.workspace.root,lambda:environment)
         connection.settings=lambda:settings
         try:
+            previous=getattr(self.current,'record',None)
+            self.current.parent=parent
             self.current.record=record
             record.update(status='RUNNING',started_at=utc_now());self.stage(record,'Checking connections')
             action=body['action']
-            if action=='test-connections':
+            if action=='start-run':
+                result=guided_run.execute(self,record,settings,environment,key)
+            elif action=='test-connections':
                 node=connection.pve(['hostname','-s']).strip()
                 source=json.loads(connection.powershell('[Console]::Write((@{host=$env:COMPUTERNAME;vmms=(Get-Service vmms).Status.ToString();helper=(Test-Path -LiteralPath '+connection.literal(settings['native_helper'])+')}|ConvertTo-Json -Compress))'))
                 if node!=environment['proxmox_node'] or source['vmms']!='Running':raise ValueError('Node identity or Hyper-V VMMS readiness failed')
@@ -503,18 +528,32 @@ class ConsoleJobs:
                     if action in {'test-start','test-stop'} and state.phase not in {'SEEDED','TESTED','SYNCING','CUTOVER_READY'}:
                         raise ValueError('Isolated test controls are unavailable during cutover or rollback')
                     lifecycle.destination()
-                    self.stage(record,'Running '+action);result={'output':self.cli(action,'--state',state_path,*self.remote_flags(connection))}
-            record.update(status='SUCCEEDED',result=result,recovery_required=False)
+                    if parent and action in {'test-start','test-stop'}:
+                        # Adoption checks live identity/network/power. A running
+                        # existing clone is not blindly started a second time.
+                        _,destination=lifecycle.check_pair(bridge=state.destination['test_vnet'])
+                        wanted='running' if action=='test-start' else 'stopped'
+                        if destination['status']==wanted:
+                            lifecycle.save(lambda s:s.destination.update(powered_on=wanted=='running'))
+                            result={'observed':wanted}
+                        else:
+                            self.stage(record,'Running '+action);result={'output':self.cli(action,'--state',state_path,*self.remote_flags(connection))}
+                    else:
+                        self.stage(record,'Running '+action);result={'output':self.cli(action,'--state',state_path,*self.remote_flags(connection))}
+            record.update(status='WAITING' if record['status']=='WAITING' else 'SUCCEEDED',result=result,recovery_required=False)
         except Exception as error:
             rejection=self.validation_rejection(record)
             record.update(status='FAILED',error=str(error)[-3000:],
-                          recovery_required=bool(record.get('source_task') or record.get('effects') or record.get('cli_steps')) and not rejection)
+                          recovery_required=bool(record.get('guided') or record.get('source_task') or record.get('effects') or record.get('cli_steps')) and not rejection)
             if rejection:
                 record.update(error=rejection['message'],recovery_resolved=rejection)
         finally:
-            record['finished_at']=utc_now();self.stage(record,record['status'].title())
-            self.current.record=None
-            with self.mutex:self.active.discard(key)
+            if record['status']!='WAITING':record['finished_at']=utc_now()
+            self.stage(record,record['stage'] if record['status']=='WAITING' else record['status'].title())
+            self.current.record=previous if parent else None
+            self.current.parent=None
+            if not parent:
+                with self.mutex:self.active.discard(key)
 
     def baseline_export_root(self, record, settings):
         """New attempts get distinct roots; resumed legacy tasks keep theirs.
@@ -619,6 +658,25 @@ class ConsoleJobs:
         path=self.directory/(identifier+'.json');old=json.loads(path.read_text())
         if old['migration_id']!=body['migration_id'] or old['status'] not in {'FAILED','INTERRUPTED'}:
             raise ValueError('Select a stopped failed/interrupted job for this migration')
+        if old.get('guided'):
+            # Inspect the retained child, never the parent as though it owned a
+            # capture nonce or disk receipt. Completed guard failures need a
+            # corrected plan rather than replaying successful stages.
+            plan=old['guided'];step=plan['steps'][plan['cursor']]
+            if not step.get('job_id'):raise ValueError('Run stopped before stage linkage; inspect the retained job journal')
+            child=json.loads((self.directory/(step['job_id']+'.json')).read_text())
+            if child['status'] in {'FAILED','INTERRUPTED'}:
+                result=self.inspect_recovery(connection,{'migration_id':body['migration_id'],'recovery_job':child['id']},lifecycle)
+                child=json.loads((self.directory/(child['id']+'.json')).read_text())
+                old['source_terminal_failure']=bool(child.get('source_terminal_failure') or child.get('recovery_resolved'))
+            else:
+                lifecycle.source()
+                if lifecycle.state().destination.get('proxmox_vmid'):lifecycle.destination()
+                failed_guard=(step['action']=='preflight' and not all(c['passed'] for c in child['result']['checks'] if c['name']!='Baseline')) or (step['action']=='inspect-guest' and not child['result'].get('passed'))
+                old['source_terminal_failure']=bool(failed_guard)
+                result={'stage':step['action'],'error':old.get('error'),'note':'The stage completed but its validation gate failed. Preserve its results for corrective recovery.'}
+            old['recovery_inspected_at']=utc_now();atomic_json(path,old)
+            return {'run':old['id'],'stage_job':child['id'],'inspection':result}
         source=lifecycle.source();state=lifecycle.state()
         destination=lifecycle.destination() if state.destination.get('proxmox_vmid') else None
         task=old.get('source_task');receipt=self.read_source(connection,task['receipt']) if task else None

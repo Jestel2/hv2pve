@@ -216,7 +216,9 @@ class Lifecycle:
             if set(body.get('checks', [])) != CUTOVER_CHECKS:
                 raise ValueError('Confirm source setup, destination sign-in, workload, network and recovery checks')
             self.require_guest()
-            src, dst = self.check_pair('Running', 'stopped', s.destination['test_vnet'])
+            src, dst = self.check_pair(destination_state='stopped', bridge=s.destination['test_vnet'])
+            if src['state'] not in {'Running', 'Off'}:
+                raise ValueError('Source must be running or already safely off before cutover')
             scope = body.get('scope')
             if scope not in {'production', 'isolated-rehearsal'}:
                 raise ValueError('Choose the exact cutover scope')
