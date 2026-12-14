@@ -1,7 +1,7 @@
 # Fresh Linux appliance deployment
 
-Create a normal Ubuntu Server **24.04 LTS, amd64** VM on Proxmox. Clone your
-fork and run the bootstrap below. Proxmox hosts the VM; the installer works
+Create a normal Ubuntu Server **24.04 LTS, amd64** VM on Proxmox. Use the one-command
+public-repository installation below. Proxmox hosts the VM; the installer works
 inside Ubuntu and needs no Proxmox API credential or access to another host.
 The result is an HTTPS console with first-visit operator-account setup.
 
@@ -12,25 +12,21 @@ planned workload. The installer does not partition, format or mount disks.
 Enable the QEMU guest-agent option on the Proxmox VM if you want guest-agent
 reporting; its Ubuntu package is installed automatically.
 
-## Clone and install
+## One-command installation
 
-Fork the **maintained `harden-delta-cutover` branch**, including the appliance
-bootstrap changes. The historical `main` branch does not contain the current
-console. If GitHub offers “copy the default branch only,” leave that option
-unchecked and choose the maintained branch in your fork.
-
-On the fresh Ubuntu VM, install Git if necessary and clone using your normal
-organization-approved Git authentication. Substitute your fork URL below.
-Private-fork authentication is used only for the clone/pull, not by the running
-service. Never put a token in the clone URL.
+On the fresh Ubuntu VM, paste this single command. It installs Git and CA
+certificates, downloads the public repository's maintained branch into
+`$HOME/hv2pve`, then runs the bootstrap. No fork, GitHub account or token is
+needed. Start from a VM where `$HOME/hv2pve` does not already exist.
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y git
-git clone --branch harden-delta-cutover <YOUR-FORK-URL> hv2pve
-cd hv2pve
-sudo bash install/bootstrap-console.sh
+sudo apt-get update && sudo apt-get install -y ca-certificates git && git clone --depth 1 --branch harden-delta-cutover https://github.com/Jestel2/hv2pve.git "$HOME/hv2pve" && sudo bash "$HOME/hv2pve/install/bootstrap-console.sh"
 ```
+
+The maintained console is on **`harden-delta-cutover`**; the historical default
+`main` branch does not contain it. The command selects the maintained branch
+explicitly. To install from an organization fork instead, substitute that
+repository's URL and the branch containing the maintained appliance code.
 
 The installer prompts once for the appliance DNS hostname or IPv4 address and
 the browser/operator network CIDR. Prefer the setup workstation's `/32` during
@@ -40,7 +36,7 @@ until commissioning closes. There is no shared or default password.
 For unattended VM configuration, supply those two non-secret values up front:
 
 ```bash
-sudo bash install/bootstrap-console.sh \
+sudo bash "$HOME/hv2pve/install/bootstrap-console.sh" \
   --hostname hv2pve.example.org \
   --operator-network 192.0.2.42/32
 ```
@@ -67,14 +63,14 @@ For an organization-issued certificate, provide the PEM certificate/full chain
 and matching **unencrypted** private-key paths on the VM at first installation:
 
 ```bash
-sudo bash install/bootstrap-console.sh \
+sudo bash "$HOME/hv2pve/install/bootstrap-console.sh" \
   --hostname hv2pve.example.org --operator-network 192.0.2.42/32 \
   --tls-cert /secure-provisioning/fullchain.pem \
   --tls-key /secure-provisioning/server.key
 ```
 
 Supply those files through your organization's secure provisioning mechanism.
-They never belong in the fork or chat. The unattended nginx service needs its
+They never belong in Git or chat. The unattended nginx service needs its
 key on disk, protected in `/etc/hv2pve-console/tls` (directory 0700, key 0600).
 The installer validates key matching, hostname/IP and expiry. It does not
 configure certificate renewal; replace the certificate before it expires.
@@ -95,14 +91,26 @@ still apply after deployment.
 
 ## Reruns, updates and recovery
 
-When all jobs are idle, pull your reviewed fork changes and rerun the same
-command. The bootstrap remembers hostname, port and operator network, rebuilds
+For an existing installation, use this update command when all jobs are idle.
+It pulls the maintained branch and reruns the installer without cloning again:
+
+```bash
+git -C "$HOME/hv2pve" pull --ff-only && sudo bash "$HOME/hv2pve/install/bootstrap-console.sh"
+```
+
+The bootstrap remembers hostname, port and operator network, rebuilds
 from the checked-out commit and preserves operator settings, SSH identity,
 migration records and TLS material. Sign in again after the service restart.
 Do not start jobs while updating. Running/queued jobs cause a refusal.
 
-If installation is interrupted, correct the reported cause and rerun. An
-ownership marker permits retrying an incomplete first installation. Existing
+If bootstrap is interrupted after the clone succeeds, correct the reported
+cause and retry only the installer:
+
+```bash
+sudo bash "$HOME/hv2pve/install/bootstrap-console.sh"
+```
+
+An ownership marker permits retrying an incomplete first installation. Existing
 unmanaged installations are refused rather than adopted. Do not delete that
 marker or operator state to force adoption. Failed activation restores the
 previous managed release/proxy configuration where one exists; first-install
@@ -121,7 +129,7 @@ Paths:
 | Console endpoint override | `/etc/systemd/system/hv2pve-console.service.d/bootstrap.conf` |
 
 Back up runtime state using protected system backups while idle; do not commit
-it to the fork. Restrict access to those backups because they include the
+it to Git. Restrict access to those backups because they include the
 appliance SSH identity and operator verifier. Review logs with
 `sudo journalctl -u hv2pve-console -u nginx --no-pager`.
 
