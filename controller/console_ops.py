@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -30,7 +31,7 @@ from datetime import datetime, timezone
 
 
 class ConsoleJobs:
-    actions={'discover','test-connections','prepare-source','preflight','baseline','seed','sync','test-start','test-stop','mark-tested','final-sync','inspect-recovery','resume-job'} | LIFECYCLE_ACTIONS
+    actions={'discover','test-connections','prepare-source','preflight','baseline','seed','sync','test-start','test-stop','mark-tested','final-sync','inspect-recovery','resume-job','resolve-baseline-failure','select-guest-profile'} | LIFECYCLE_ACTIONS
     helper_release_api='https://api.github.com/repos/Jestel2/hv2pve/releases/latest'
     helper_asset_name='hv2pve-rct-win-x64.exe'
 
@@ -67,7 +68,7 @@ class ConsoleJobs:
         value={k:v for k,v in record.items() if k not in {'request','settings','environment','source_task','cli_steps'}}
         value['checkpoints']=[{'label':step['label'],'status':step['status']} for step in record.get('cli_steps',{}).values()]
         value['checkpoints'] += [{'label':name,'status':step['status']} for name,step in record.get('effects',{}).items()]
-        value['resumable']=bool(record.get('request')) and record.get('recovery_required',False)
+        value['resumable']=bool(record.get('request')) and record.get('recovery_required',False) and not record.get('source_terminal_failure')
         return value
 
     def list(self):
@@ -75,7 +76,7 @@ class ConsoleJobs:
 
     def submit(self,payload):
         allowed={'action','migration_id','request_id','consistency','checks','confirm','scope',
-                 'driver_iso','catalog_sha256','recovery_job'}
+                 'driver_iso','catalog_sha256','recovery_job','guest_profile'}
         if not isinstance(payload,dict) or set(payload)-allowed:
             raise ValueError('Unknown job fields')
         action=payload.get('action')
@@ -89,13 +90,14 @@ class ConsoleJobs:
         if 'consistency' in body and action!='baseline':raise ValueError('Consistency is only used by baseline')
         if body.get('consistency','ApplicationConsistent') not in {'ApplicationConsistent','CrashConsistent'}:raise ValueError('Unknown consistency')
         if not isinstance(body.get('checks',[]),list) or any(not isinstance(c,str) for c in body.get('checks',[])):raise ValueError('Invalid preparation checks')
-        permitted={'confirm':CONFIRMED|{'final-sync','resume-job'},'scope':{'authorize-cutover'},
+        permitted={'confirm':CONFIRMED|{'final-sync','resume-job','resolve-baseline-failure'},'scope':{'authorize-cutover'},
                    'driver_iso':{'prepare-windows-hardware'},'catalog_sha256':{'install-windows-driver'},
-                   'recovery_job':{'inspect-recovery','resume-job'},
+                   'recovery_job':{'inspect-recovery','resume-job','resolve-baseline-failure'},
+                   'guest_profile':{'select-guest-profile'},
                    'checks':{'seed','mark-tested','authorize-cutover','record-cutover','begin-rollback','record-rollback'}}
         for field,actions in permitted.items():
             if field in body and action not in actions:raise ValueError(field+' is not used by this operation')
-        if action in CONFIRMED|{'final-sync','resume-job'} and body.get('confirm')!=state.source['vm_name']:
+        if action in CONFIRMED|{'final-sync','resume-job','resolve-baseline-failure'} and body.get('confirm')!=state.source['vm_name']:
             raise ValueError('Type the exact source VM name to confirm this stage')
         digest=hashlib.sha256(json.dumps(body,sort_keys=True).encode()).hexdigest()
         with self.mutex:
@@ -114,6 +116,8 @@ class ConsoleJobs:
                 original=next((r for r in records if r['id']==body.get('recovery_job') and r['migration_id']==migration),None)
                 if not original or original['status'] not in {'FAILED','INTERRUPTED'} or not original.get('request'):
                     raise ValueError('Select a retained recoverable job for this migration')
+                if original.get('source_terminal_failure') or original.get('recovery_resolved'):
+                    raise ValueError('This source task has finished unsuccessfully and cannot be resumed')
                 inspected=original.get('recovery_inspected_at')
                 if not inspected or (datetime.now(timezone.utc)-datetime.fromisoformat(inspected)).total_seconds()>300:
                     raise ValueError('Inspect this interrupted job before resuming it')
@@ -126,7 +130,7 @@ class ConsoleJobs:
                 submitted=self.public_job(original);self.active.add(key)
                 self.pool.submit(self.run,original,original['request'],settings,environment,key)
                 return submitted
-            if migration and action not in {'preflight','inspect-workflow','inspect-guest','inspect-recovery'}:
+            if migration and action not in {'preflight','inspect-workflow','inspect-guest','inspect-recovery','resolve-baseline-failure'}:
                 if any(r.get('migration_id')==migration and r.get('recovery_required') and r['status'] in {'FAILED','INTERRUPTED'} for r in records):
                     raise ValueError('Inspect and resume the retained interrupted job before another mutation')
             record={'id':str(uuid.uuid4()),'request_id':request_id,'digest':digest,'migration_id':migration,
@@ -213,7 +217,10 @@ class ConsoleJobs:
             outcome=self.read_source(connection,status)
             if outcome:
                 if outcome.get('nonce')!=nonce:raise ValueError('Source receipt belongs to another submission')
-                if outcome.get('status')!='SUCCEEDED':raise RuntimeError(outcome.get('error','Source operation failed'))
+                if outcome.get('status')!='SUCCEEDED':
+                    record['source_terminal_failure']=outcome.get('status')=='FAILED'
+                    self.stage(record,'Source capture failed')
+                    raise RuntimeError(outcome.get('error','Source operation failed'))
                 # Keep the task and frozen receipt. They prevent a later retry
                 # from creating a second capture after a transport interruption.
                 return outcome
@@ -415,6 +422,18 @@ class ConsoleJobs:
                     result=lifecycle.execute(action,body)
                 elif action=='inspect-recovery':
                     result=self.inspect_recovery(connection,body,lifecycle)
+                elif action=='resolve-baseline-failure':
+                    result=self.resolve_baseline_failure(connection,body,lifecycle,record)
+                elif action=='select-guest-profile':
+                    if state.phase not in {'DISCOVERED','BASELINE_READY'} or state.destination.get('proxmox_vmid'):
+                        raise ValueError('Choose the guest profile before creating the destination')
+                    profile=body.get('guest_profile')
+                    if profile not in PROFILES:raise ValueError('Choose a supported guest profile')
+                    def select_profile(current):
+                        current.source['guest_profile']=profile
+                        current.record_event('console_guest_profile_selected',profile=profile)
+                    lifecycle.save(select_profile)
+                    result={'guest_profile':profile}
                 elif action=='preflight':
                     inventory=connection.discover();atomic_json(self.workspace.inventory_file,inventory)
                     result=self.workspace.preflight(migration);result['note']='Live SSH discovery completed; guest preparation and application checks remain explicit gates.'
@@ -425,8 +444,9 @@ class ConsoleJobs:
                     if state.phase!='DISCOVERED' and not completed:raise ValueError('Baseline capture requires DISCOVERED state')
                     proof=state.cutover.get('checkpoints',{}).get('preflight',{})
                     if not proof.get('passed'):raise ValueError('Pass live preflight before capturing a baseline')
-                    root=settings['source_exports']+'\\'+migration
-                    script='& '+q(settings['source_tools']+'\\hyperv\\scripts\\console-baseline.ps1')+' -VMName '+q(state.source['vm_name'])+' -VMId '+q(state.source['vm_id'])+' -MigrationId '+q(migration)+' -ExportRoot '+q(settings['source_exports'])+' -Helper '+q(settings['native_helper'])+' -Consistency '+q(body.get('consistency','ApplicationConsistent'))
+                    export_root=self.baseline_export_root(record,settings)
+                    root=export_root+'\\'+migration
+                    script='& '+q(settings['source_tools']+'\\hyperv\\scripts\\console-baseline.ps1')+' -VMName '+q(state.source['vm_name'])+' -VMId '+q(state.source['vm_id'])+' -MigrationId '+q(migration)+' -ExportRoot '+q(export_root)+' -Helper '+q(settings['native_helper'])+' -Consistency '+q(body.get('consistency','ApplicationConsistent'))
                     self.stage(record,'Exporting and flattening frozen source baseline')
                     self.source_task(connection,record,script,settings['source_exports']+'\\jobs')
                     baseline=self.read_source(connection,root+'\\state.json');flat=self.read_source(connection,root+'\\flat.json')
@@ -479,6 +499,71 @@ class ConsoleJobs:
             self.current.record=None
             with self.mutex:self.active.discard(key)
 
+    def baseline_export_root(self, record, settings):
+        """New attempts get distinct roots; resumed legacy tasks keep theirs.
+
+        Failed exports and source receipts are evidence. A retry must never
+        overwrite them or collide with the previous attempt's directory.
+        """
+        if not record.get('baseline_export_root'):
+            root=settings['source_exports']
+            if not record.get('source_task'):
+                root+='\\attempts\\'+record['id']
+            record['baseline_export_root']=root
+            self.stage(record,'Saving baseline attempt location')
+        return record['baseline_export_root']
+
+    def rejected_baseline_proof(self, connection, old, state, receipt):
+        """Recognize only an explicit consistency rejection with completed cleanup.
+
+        Receipts alone do not authorize clearing recovery. Verify the exact
+        task is idle, the rejected provider point is absent, no accepted source
+        manifests exist, and no destination or controller disk work began.
+        All exported files/tasks are retained; this method is read-only.
+        """
+        if (old.get('action')!='baseline' or old.get('status') not in {'FAILED','INTERRUPTED'}
+                or old.get('cli_steps') or old.get('effects') or state.phase!='DISCOVERED'
+                or state.baseline or state.destination.get('proxmox_vmid') or state.destination.get('disk_map')
+                or state.sync.get('authoritative_reference_point') or state.sync.get('pending_reference_point')
+                or state.sync.get('sequence') or state.sync.get('disks')):
+            return None
+        task=old.get('source_task') or {}
+        if not receipt or receipt.get('status')!='FAILED' or receipt.get('nonce')!=old['id'] or task.get('nonce')!=old['id']:
+            return None
+        if old.get('settings')!=connection.settings() or old.get('environment')!=self.workspace.environment():
+            raise ValueError('Restore the failed job’s original connection and environment before resolving it')
+        match=re.fullmatch(r"Recovery conversion returned an unusable point \(required consistency 'ApplicationConsistent' but provider reported level 2\); reference point '(Microsoft:[0-9A-Fa-f-]{36})' was removed\.",receipt.get('error',''))
+        if not match or old.get('request',{}).get('consistency','ApplicationConsistent')!='ApplicationConsistent':
+            return None
+        reference=match.group(1);q=connection.literal
+        root=old.get('baseline_export_root',old['settings']['source_exports'])+'\\'+state.migration_id
+        script='$t=Get-ScheduledTask -TaskName '+q(task['task'])+' -ErrorAction Stop;'
+        script+='$points=@(Get-CimInstance -Namespace root/virtualization/v2 -ClassName Msvm_VirtualSystemReferencePoint -ErrorAction Stop|Where-Object {$_.InstanceID -eq '+q(reference)+'});'
+        script+='@{task_state=$t.State.ToString();reference_present=($points.Count -gt 0);state_present=(Test-Path -LiteralPath '+q(root+'\\state.json')+');flat_present=(Test-Path -LiteralPath '+q(root+'\\flat.json')+')}|ConvertTo-Json -Compress'
+        proof=json.loads(connection.powershell(script))
+        if proof['task_state']!='Ready' or proof['reference_present'] or proof['state_present'] or proof['flat_present']:
+            raise ValueError('Failed baseline still has active or accepted capture state; manual recovery required')
+        return {'kind':'baseline-consistency-rejected','reference_point':reference,'observed_at':utc_now(),
+                'message':'Application consistency was requested; the provider returned crash consistency. The failed export is retained. A new capture requires a new explicit consistency choice.'}
+
+    def resolve_baseline_failure(self, connection, body, lifecycle, record):
+        """Acknowledge a verified rejection without rerunning or deleting it."""
+        identifier=str(uuid.UUID(body['recovery_job']));path=self.directory/(identifier+'.json')
+        old=json.loads(path.read_text())
+        if old.get('migration_id')!=body['migration_id'] or not old.get('recovery_required'):
+            raise ValueError('Select this migration’s unresolved failed baseline')
+        lifecycle.source()  # Exact live source GUID/name must still match.
+        receipt=self.read_source(connection,old['source_task']['receipt'])
+        proof=self.rejected_baseline_proof(connection,old,lifecycle.state(),receipt)
+        if not proof:raise ValueError('Only a verified consistency rejection can be acknowledged here')
+        resolution={**proof,'resolved_at':utc_now(),'resolution_job':record['id']}
+        # Checkpoint first: if interrupted here, the original blocker remains
+        # and resolving again is safe; no remote work is submitted by this action.
+        lifecycle.checkpoint('baseline-capture-rejected',{'passed':False,'job_id':identifier,'kind':proof['kind']})
+        old.update(recovery_required=False,recovery_resolved=resolution,source_terminal_failure=True)
+        atomic_json(path,old)
+        return resolution
+
     def inspect_recovery(self, connection, body, lifecycle):
         identifier=str(uuid.UUID(body['recovery_job']))
         path=self.directory/(identifier+'.json');old=json.loads(path.read_text())
@@ -487,8 +572,14 @@ class ConsoleJobs:
         source=lifecycle.source();state=lifecycle.state()
         destination=lifecycle.destination() if state.destination.get('proxmox_vmid') else None
         task=old.get('source_task');receipt=self.read_source(connection,task['receipt']) if task else None
+        if receipt and receipt.get('nonce')!=old['id']:
+            raise ValueError('Source receipt belongs to another submission')
+        old['source_terminal_failure']=bool(receipt and receipt.get('status')=='FAILED')
+        old['recovery_resolution']=self.rejected_baseline_proof(connection,old,state,receipt)
         old['recovery_inspected_at']=utc_now();atomic_json(path,old)
+        lifecycle.save(lambda current: current.source.update(state=source['state']))
         return {'source':source,'destination':destination,'source_receipt':receipt,
+                'resolution':old['recovery_resolution'],
                 'checkpoints':self.public_job(old)['checkpoints'],
                 'note':'Resume reuses the original task, frozen artifacts and completed CLI receipts. Ambiguous or failed disk writes stay blocked; no automatic replay.'}
 

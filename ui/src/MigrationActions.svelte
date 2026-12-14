@@ -8,6 +8,7 @@
     submit: (action: string, migration?: string, extra?: object) => Promise<any>;
   } = $props();
   let consistency = $state('ApplicationConsistent');
+  let selectedProfile = $state('');
   let preparation = $state<string[]>([]);
   let checks = $state<string[]>([]);
   let boot = $state(false);
@@ -26,12 +27,14 @@
   let globallyBusy = $derived((data.jobs || []).some(j => ['QUEUED', 'RUNNING'].includes(j.status)));
   let recovery = $derived(jobs.find(j => ['FAILED', 'INTERRUPTED'].includes(j.status) && j.recovery_required));
   let blocked = $derived(Boolean(recovery));
+  let rejectedBaseline = $derived(jobs.some(j => j.recovery_resolved?.kind === 'baseline-consistency-rejected'));
+  let rejection = $derived(recovery?.recovery_resolution?.kind === 'baseline-consistency-rejected');
   let disabled = $derived(globallyBusy || blocked);
   let named = $derived(confirm === migration.name);
   let guest = $derived(w?.guest_inspection);
   let guestPassed = $derived(!windows || (guest?.passed && guest.sequence === w?.sequence));
   let elapsed = $derived(activeJob ? Math.max(0, Math.floor((now - Date.parse(activeJob.started_at || activeJob.created_at)) / 1000)) : 0);
-  let title = $derived(activeJob?.stage || (recovery ? 'Inspect before continuing' : w?.title || 'Migration operations'));
+  let title = $derived(activeJob?.stage || (recovery ? (rejection ? 'Choose how to recover this capture' : recovery.source_terminal_failure ? 'Capture failed' : 'Inspect before continuing') : w?.title || 'Migration operations'));
   let status = $derived(activeJob ? 'Running' : recovery ? 'Blocked' : ['CLOSED', 'ROLLED_BACK', 'CUTOVER_COMPLETE'].includes(migration.phase) ? 'Complete' : 'Waiting for your action');
   let preflight = $derived(jobs.find(j => j.action === 'preflight' && j.status === 'SUCCEEDED')?.result);
   const cutoverChecks = [
@@ -49,10 +52,11 @@
   // Polling preserves partly completed forms. Authoritative phase changes reset
   // attestations so a previous boot's confirmation cannot approve the next one.
   $effect(() => {
-    const key = `${migration.id}:${migration.phase}:${w?.sequence}:${w?.source_stopped_at}:${w?.final_sync_at}:${w?.destination_started_at}`;
+    const key = `${migration.id}:${migration.phase}:${w?.sequence}:${w?.source_stopped_at}:${w?.final_sync_at}:${w?.destination_started_at}:${rejectedBaseline}`;
     if (key !== formKey) {
       formKey = key; checks = []; preparation = []; confirm = ''; boot = false; application = false; retainWrites = false;
       driverIso = w?.driver_iso || ''; catalog = '';
+      consistency = rejectedBaseline ? '' : 'ApplicationConsistent'; selectedProfile = migration.guest_profile || '';
     }
   });
   onMount(() => { const timer = setInterval(() => now = Date.now(), 1000); return () => clearInterval(timer); });
@@ -78,13 +82,14 @@
     {#if activeJob}
       <div class="running-operation" role="status" aria-live="polite"><progress aria-label="Migration operation running"></progress><p>{Math.floor(elapsed / 60)}m {elapsed % 60}s elapsed · Checkpoints are saved as operations finish.</p></div><p>You can leave this page and return. The server owns the job.</p>
     {:else if recovery}
-      <p class="workspace-error">{recovery.error}</p><p>Inspect the live state before resuming the same recorded job. Uncertain disk writes stay blocked and are never blindly repeated.</p>
+      {#if rejection}<p>The provider could not produce the requested application-consistent baseline. Its rejected reference point is removed; the exported files and failure record are retained.</p><p>Acknowledge this failed attempt, then explicitly choose consistency for a new capture.</p>{:else}<p class="workspace-error">{recovery.error}</p><p>{recovery.source_terminal_failure ? 'This source task finished unsuccessfully. It cannot be resumed. Inspect it to check whether the failure can be safely acknowledged.' : 'Inspect the live state before resuming the same recorded job. Uncertain disk writes stay blocked and are never blindly repeated.'}</p>{/if}
       <button class="secondary" disabled={globallyBusy} onclick={() => act('inspect-recovery', {recovery_job: recovery!.id})}>Inspect interrupted job</button>
-      {#if recovery.recovery_inspected_at && recovery.resumable}<label class="confirm-name">Confirm source name<input aria-label="Confirm recovery source" bind:value={confirm} autocomplete="off" placeholder={migration.name}/></label><button class="primary" disabled={globallyBusy || !named} onclick={() => confirmed('resume-job', {recovery_job: recovery!.id})}>Resume verified checkpoints</button>{/if}
+      {#if rejection}<label class="confirm-name">Confirm source name<input aria-label="Confirm failed capture source" bind:value={confirm} autocomplete="off" placeholder={migration.name}/></label><button class="primary" disabled={globallyBusy || !named} onclick={() => confirmed('resolve-baseline-failure', {recovery_job: recovery!.id})}>Acknowledge failed capture</button><details class="flow-details"><summary>Technical failure details</summary><p>{recovery.error}</p></details>
+      {:else if recovery.recovery_inspected_at && recovery.resumable}<label class="confirm-name">Confirm source name<input aria-label="Confirm recovery source" bind:value={confirm} autocomplete="off" placeholder={migration.name}/></label><button class="primary" disabled={globallyBusy || !named} onclick={() => confirmed('resume-job', {recovery_job: recovery!.id})}>Resume verified checkpoints</button>{/if}
     {:else if migration.phase === 'DISCOVERED'}
-      <p>Run live preflight, then capture a frozen source image. Transfer and verification must finish before a destination can be created.</p><div class="flow-actions"><button class="secondary" disabled={disabled} onclick={() => act('preflight')}>Run live preflight</button><label>Capture consistency<select aria-label="Capture consistency" bind:value={consistency}><option value="ApplicationConsistent">Application consistent</option><option value="CrashConsistent">Crash consistent</option></select></label><button class="primary" disabled={disabled || !w?.checkpoints.preflight?.passed} onclick={() => act('baseline', {consistency})}>Capture baseline</button></div><p class="flow-caption">A failed application-consistent capture is never silently downgraded.</p>
+      <p>Run live preflight, then capture a frozen source image. Transfer and verification must finish before a destination can be created.</p><div class="flow-actions"><button class="secondary" disabled={disabled} onclick={() => act('preflight')}>Run live preflight</button><label>Capture consistency<select aria-label="Capture consistency" bind:value={consistency}><option value="" disabled>Choose consistency</option><option value="ApplicationConsistent">Application consistent</option><option value="CrashConsistent">Crash consistent</option></select></label><button class="primary" disabled={disabled || !consistency || !w?.checkpoints.preflight?.passed} onclick={() => act('baseline', {consistency})}>Capture baseline</button></div><p class="flow-caption">{consistency === 'CrashConsistent' ? 'Crash consistency captures disk state without proving application quiescence. Validate the recovered guest and workload.' : 'Application consistency requires provider and guest support. A failed capture is never silently downgraded.'}</p>{#if rejectedBaseline}<p class="flow-caption">The previous failed attempt is retained. This will create a separate capture; choose consistency explicitly.</p>{/if}
     {:else if migration.phase === 'BASELINE_READY'}
-      <p>The baseline is recorded. Confirm source preparation before creating the isolated destination.</p><fieldset class="checkpoint-checks"><legend>Preparation checkpoint</legend>{#each profiles.find(p => p.id === migration.guest_profile)?.checks || [] as check}<label><input type="checkbox" value={check} bind:group={preparation}/>{check.replaceAll('-', ' ')}</label>{/each}</fieldset><button class="primary" disabled={disabled || preparation.length !== profiles.find(p => p.id === migration.guest_profile)?.checks.length} onclick={() => act('seed', {checks: preparation})}>Create isolated destination</button>
+      <p>The baseline is recorded. Confirm source preparation before creating the isolated destination.</p><fieldset class="checkpoint-checks"><legend>Preparation checkpoint</legend>{#each profiles.find(p => p.id === migration.guest_profile)?.checks || [] as check}<label><input type="checkbox" value={check} bind:group={preparation}/>{check.replaceAll('-', ' ')}</label>{/each}</fieldset><button class="primary" disabled={disabled || !migration.guest_profile || preparation.length !== profiles.find(p => p.id === migration.guest_profile)?.checks.length} onclick={() => act('seed', {checks: preparation})}>Create isolated destination</button>
     {:else if migration.phase === 'SEEDED'}
       <p>Start the clone on its isolated network. Verify ordinary sign-in and the workload; Windows checks are available below.</p><div class="flow-actions"><button class="primary" disabled={disabled || w?.destination_powered_on} onclick={() => act('test-start')}>Start isolated test</button><button class="secondary" disabled={disabled || !w?.destination_powered_on} onclick={() => act('test-stop')}>Stop isolated test</button></div>
       <fieldset class="checkpoint-checks"><legend>Isolated validation checkpoint</legend><label><input type="checkbox" bind:checked={boot}/>I verified ordinary sign-in and the destination boot.</label><label><input type="checkbox" bind:checked={application}/>I verified the application and its data.</label></fieldset><button class="primary" disabled={disabled || !boot || !application || !guestPassed} onclick={() => act('mark-tested', {checks: ['guest-boot', 'application']})}>Record isolated validation</button>{#if !guestPassed}<p class="flow-caption">A passing Windows inspection is also required.</p>{/if}
@@ -104,6 +109,9 @@
       <p>{migration.phase === 'ROLLED_BACK' ? 'The original source is restored and verified. Destination writes and recovery snapshots remain retained.' : 'The destination is verified and the source remains off. Keep recovery material until your retention requirements are met.'}</p><label class="confirm-name">Confirm source name<input aria-label="Confirm closure source" bind:value={confirm} placeholder={migration.name} autocomplete="off"/></label><button class="primary" disabled={disabled || !named} onclick={() => confirmed('close-migration')}>Close migration record</button><p class="flow-caption">Closing retains both VMs, disks, snapshots and evidence.</p>
     {:else if migration.phase === 'CLOSED'}<p>This migration is closed. Its verified outcome and checkpoints remain available below.</p><a class="primary report-download" href={`/api/migrations/${migration.id}/report`} download={`hv2pve-${migration.id}-report.json`}>Download migration report</a>{/if}
   </section>
+  {#if !migration.guest_profile && ['DISCOVERED', 'BASELINE_READY'].includes(migration.phase)}
+    <details class="flow-details" open={migration.phase === 'BASELINE_READY'}><summary>Guest operating system · Selection required</summary><p>Choose the guest profile to load its preparation checks before creating the destination.</p><label>Guest operating system<select aria-label="Migration guest profile" bind:value={selectedProfile}><option value="">Choose guest operating system</option>{#each profiles as profile}<option value={profile.id}>{profile.name}</option>{/each}</select></label><button class="secondary" disabled={disabled || !selectedProfile} onclick={() => act('select-guest-profile', {guest_profile:selectedProfile})}>Save guest profile</button></details>
+  {/if}
   {#if !activeJob && !blocked && ['CUTOVER_IN_PROGRESS', 'CUTOVER_COMPLETE'].includes(migration.phase) && w?.source_stopped_at}
     <details class="flow-details rollback-option"><summary>Roll back to the original source</summary><p>Stop the destination, retain its post-cutover writes, and restore its isolated network. Restarting the source is a separate next step.</p><label class="checkpoint-label"><input type="checkbox" bind:checked={retainWrites}/>I understand destination writes are retained for reconciliation, not reverse-synchronized.</label><label class="confirm-name">Confirm source name<input aria-label="Confirm rollback request" bind:value={confirm} placeholder={migration.name} autocomplete="off"/></label><button class="secondary" disabled={disabled || !named || !retainWrites} onclick={() => confirmed('begin-rollback', {checks: ['retain-destination-writes']})}>Stop and preserve destination</button></details>
   {/if}

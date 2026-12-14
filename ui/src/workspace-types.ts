@@ -5,7 +5,7 @@ export interface WorkspaceData { environment: Environment; inventory: { observed
 export interface Preflight { phase: string; inventory_observed_at: string; checks: { name: string; passed: boolean; detail: string }[]; guest_preparation: { blockers: string[]; profile: { name: string } } | null; note: string }
 
 export interface ConnectionSettings { source_mode: string; hyperv_user: string; proxmox_user: string; hyperv_port: number; proxmox_port: number; parent_vmid: number; source_tools: string; source_exports: string; native_helper: string; artifact_url: string; artifact_manifest: string; staging_root: string }
-export interface ConsoleJob { id: string; migration_id: string | null; action: string; status: string; stage: string; created_at: string; finished_at?: string; started_at?: string; error?: string; result?: any; recovery_required?: boolean; resumable?: boolean; recovery_inspected_at?: string; checkpoints?: {label: string; status: string}[] }
+export interface ConsoleJob { id: string; migration_id: string | null; action: string; status: string; stage: string; created_at: string; finished_at?: string; started_at?: string; error?: string; result?: any; recovery_required?: boolean; resumable?: boolean; recovery_inspected_at?: string; source_terminal_failure?: boolean; recovery_resolution?: {kind: string; message: string}; recovery_resolved?: {kind: string}; checkpoints?: {label: string; status: string}[] }
 
 export interface GuestInspection {
   passed: boolean; observed_at: string; sequence: number; setup: number; oobe: number; audit: number;

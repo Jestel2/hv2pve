@@ -127,8 +127,19 @@ worker restart marks unfinished jobs `INTERRUPTED`. The UI blocks another
 mutation until recovery is resolved. **Inspect interrupted job** reads the live
 VMs and retained source receipt; resumption requires that inspection within five
 minutes, the exact source name, and unchanged connection/environment settings.
-It resumes the original saved request, reuses only hash-verified artifacts, and
+For interrupted work it resumes the original saved request, reuses only hash-verified artifacts, and
 consumes completed CLI receipts. Source capture tasks are not recreated.
+
+A completed failed source task is not resumable. A baseline rejected solely
+because application consistency was requested but the provider returned level2
+has a specific acknowledgment path. Inspection must verify the owned failed
+receipt, idle task, absent rejected reference point, no accepted source manifests
+and no destination/disk work. Acknowledgment preserves the failed job, source
+task and exports. The operator must explicitly select consistency for a separate
+new capture; nothing automatically falls back to crash consistency. New attempts
+use distinct directories; interrupted legacy jobs retain their original path.
+A guest profile can be selected before destination creation if it was omitted
+when the record was created.
 
 Missing or failed CLI receipts, ambiguous disk writes, and interrupted snapshot
 restores stay blocked for manual investigation. The UI does not offer automatic
