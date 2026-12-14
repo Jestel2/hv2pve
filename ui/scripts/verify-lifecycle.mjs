@@ -22,6 +22,8 @@ function phases() {
 }
 function apply(action) {
   migration.updated_at=stamp();
+  if(action==='test-stop'){w.destination_powered_on=false;}
+  if(action==='mark-tested'){migration.phase='TESTED';w.title='Synchronize source changes';}
   if(action==='authorize-cutover'){migration.phase='CUTOVER_IN_PROGRESS';w.scope='isolated-rehearsal';w.title='Shut down the source';}
   if(action==='stop-source'){w.source_stopped_at=stamp();w.source_state='Off';w.title='Run the final synchronization';}
   if(action==='final-sync'){w.final_sync_at=stamp();w.sequence=2;w.title='Activate the destination';}
@@ -48,11 +50,12 @@ try {
     if(path==='/api/workspace'){phases();return route.fulfill({json:data});}
     assert.equal(path,'/api/jobs');const body=route.request().postDataJSON();requests.push(body);
     assert.equal(body.migration_id,migration.id);assert.match(body.request_id,/^[a-f0-9-]{36}$/);
-    if(!['inspect-guest','inspect-recovery','select-guest-profile','baseline'].includes(body.action))assert.equal(body.confirm,migration.name);
+    if(!['inspect-guest','inspect-recovery','select-guest-profile','baseline','test-stop','mark-tested'].includes(body.action))assert.equal(body.confirm,migration.name);
     const job={id:String(requests.length),migration_id:migration.id,action:body.action,status:'SUCCEEDED',stage:'Verified',created_at:stamp(),checkpoints:[]};
     if(body.action==='stop-source'){job.status='RUNNING';job.stage='Waiting for graceful source shutdown';deferred=job;}
     else if(body.action==='inspect-recovery'){
       const failed=data.jobs.find(j=>j.id==='interrupted');failed.recovery_inspected_at=stamp();
+      if(failed.action==='mark-tested'){failed.recovery_required=false;failed.recovery_resolved={kind:'validation-precondition'};}
       if(failed.action==='baseline'){failed.source_terminal_failure=true;failed.resumable=false;failed.recovery_resolution={kind:'baseline-consistency-rejected',message:'Provider returned crash consistency'};w.source_state='Off';}
     }
     else if(body.action==='resolve-baseline-failure'){const failed=data.jobs.find(j=>j.id==='interrupted');failed.recovery_required=false;failed.recovery_resolved={kind:'baseline-consistency-rejected'};}
@@ -141,6 +144,19 @@ try {
   assert.equal(requests.at(-1).guest_profile,'rocky-linux');
   await page.getByRole('group',{name:'Preparation checkpoint'}).getByRole('checkbox').first().waitFor();
   assert.equal(await page.getByRole('button',{name:'Create isolated destination'}).isDisabled(),true);
+  // A precondition rejection must not strand the operator away from Stop.
+  migration.phase='SEEDED';migration.destination_vmid=117;w.destination_powered_on=true;w.title='Verify the isolated guest';
+  failed.action='mark-tested';failed.recovery_required=true;failed.recovery_resolved=null;failed.recovery_resolution=null;failed.source_terminal_failure=false;failed.resumable=true;failed.error='ERROR: stop the isolated destination before marking the test complete';
+  await page.getByRole('button',{name:'Refresh data'}).click();
+  await page.getByRole('button',{name:'Inspect interrupted job'}).click();
+  await page.getByRole('button',{name:'Stop isolated test',exact:true}).waitFor();
+  for(const checkbox of await page.getByRole('group',{name:'Isolated validation checkpoint'}).getByRole('checkbox').all())await checkbox.check();
+  assert.equal(await page.getByRole('button',{name:'Record isolated validation'}).isDisabled(),true);
+  await page.getByText('Stop the isolated test after checking the guest, then record validation.',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Stop isolated test',exact:true}).click();
+  await page.getByRole('button',{name:'Record isolated validation'}).click();
+  await page.getByRole('button',{name:'Capture and apply sync'}).waitFor();
+  assert.deepEqual(requests.slice(-2).map(r=>r.action),['test-stop','mark-tested']);
   assert.deepEqual(errors,[]);
-  console.log('PASS: staged UI cutover/rollback, exact confirmations, live running checkpoint, Windows gate, close outcome, interrupted-job inspection, dark/mobile layout, failed-capture resolution, explicit consistency choice and late profile selection.');
+  console.log('PASS: staged UI cutover/rollback, exact confirmations, live running checkpoint, Windows gate, close outcome, interrupted-job inspection, dark/mobile layout, failed-capture resolution, explicit consistency choice late profile selection, stop-first isolated validation and rejected-validation recovery.');
 } finally {await browser?.close();server.kill();await rm(root,{recursive:true,force:true});}

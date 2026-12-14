@@ -321,6 +321,69 @@ class RecoveryTests(unittest.TestCase):
             self.jobs.transfer(None,'remote',target,{**metadata,'sha256':'0'*64},'alias')
         self.assertEqual(target.read_bytes(),b'verified')
 
+class ValidationPreconditionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.workspace=Workspace(Path(self.temp.name),None)
+        self.jobs=ConsoleJobs(self.workspace);self.addCleanup(self.jobs.close)
+        self.state=MigrationState(str(uuid.uuid4()),phase='SEEDED')
+        self.state.source={'vm_name':'LAB','vm_id':str(uuid.uuid4()),'disk_count':1}
+        self.state.destination.update(proxmox_vmid=117,powered_on=True,test_vnet='test')
+        self.path=self.workspace.states/(self.state.migration_id+'.json');self.state.save(self.path)
+        self.record={'id':str(uuid.uuid4()),'migration_id':self.state.migration_id,'action':'mark-tested',
+                     'status':'RUNNING','recovery_required':True,'created_at':'now','request':{'action':'mark-tested'}}
+
+    def failed_cli(self):
+        before=self.path.read_bytes();self.jobs.current.record=self.record
+        with self.assertRaisesRegex(RuntimeError,'Retained CLI failed'):
+            self.jobs.cli('mark-tested','--state',self.path,'--guest-boot-verified','--application-verified')
+        self.assertEqual(self.path.read_bytes(),before)
+        self.record.update(status='FAILED',error='retained validation failure')
+        atomic_json(self.jobs.directory/(self.record['id']+'.json'),self.record)
+        self.jobs.current.record=None
+
+    def test_real_cli_rejection_is_a_noop_and_inspection_unblocks_stop_without_replay(self):
+        self.failed_cli()
+        self.assertFalse(self.jobs.list()[0]['resumable'])
+        flow=Lifecycle(self.jobs,Mock(),{},self.path)
+        flow.source=lambda:{'state':'Off','name':'LAB'}
+        flow.destination=lambda:{'status':'running','vmid':117}
+        with patch.object(self.jobs,'cli',side_effect=AssertionError('must not replay')):
+            result=self.jobs.inspect_recovery(Mock(),{'migration_id':self.state.migration_id,'recovery_job':self.record['id']},flow)
+        saved=json.loads((self.jobs.directory/(self.record['id']+'.json')).read_text())
+        self.assertFalse(saved['recovery_required']);self.assertEqual(saved['status'],'FAILED')
+        self.assertEqual(result['resolution']['kind'],'validation-precondition')
+        state=MigrationState.load(self.path)
+        self.assertEqual(state.phase,'SEEDED');self.assertTrue(state.destination['powered_on'])
+        self.assertFalse(state.validation['isolated_boot_verified'])
+        with patch.object(self.jobs.pool,'submit'):
+            accepted=self.jobs.submit({'action':'test-stop','migration_id':state.migration_id,'request_id':str(uuid.uuid4())})
+            self.assertEqual(accepted['status'],'QUEUED')
+
+    def test_missing_uncertain_other_failure_or_wrong_request_never_clears_recovery(self):
+        self.failed_cli();identity=next(iter(self.record['cli_steps']))
+        root=self.jobs.directory/self.record['id'];path=root/(identity+'.result.json');good=json.loads(path.read_text())
+        for change in [{'returncode':None},{'uncertain':True},{'stderr':'ERROR: disk write failed'},{'stdout':'unrecognized output'}]:
+            atomic_json(path,{**good,**change});self.assertIsNone(self.jobs.validation_rejection(self.record))
+        atomic_json(path,good)
+        self.assertIsNone(self.jobs.validation_rejection({**self.record,'action':'apply-proxmox-delta'}))
+        self.assertIsNone(self.jobs.validation_rejection({**self.record,'effects':{'write':{'status':'STARTED'}}}))
+        request_path=root/(identity+'.request.json');request=json.loads(request_path.read_text());request['argv'][2]='test-stop'
+        atomic_json(request_path,request);self.assertIsNone(self.jobs.validation_rejection(self.record))
+        path.unlink();self.assertIsNone(self.jobs.validation_rejection(self.record))
+
+    def test_recorded_or_live_running_destination_rejects_before_cli_without_recovery_trap(self):
+        for recorded in (True,False):
+            self.state.destination['powered_on']=recorded;self.state.save(self.path)
+            record={**self.record,'id':str(uuid.uuid4())}
+            connection=Mock();connection.literal=lambda value:"'"+value+"'"
+            body={'action':'mark-tested','migration_id':self.state.migration_id,'checks':['guest-boot','application']}
+            with patch('console_ops.Connections',return_value=connection), patch('console_ops.Lifecycle.check_pair',side_effect=ValueError('Destination must be stopped')), patch.object(self.jobs,'cli') as cli:
+                self.jobs.run(record,body,self.jobs.connections.settings(),self.workspace.environment(),self.state.migration_id)
+                cli.assert_not_called()
+            self.assertEqual(record['status'],'FAILED');self.assertFalse(record['recovery_required'])
+            self.assertFalse(MigrationState.load(self.path).validation['isolated_boot_verified'])
+
 class GuestAndReceiptTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
