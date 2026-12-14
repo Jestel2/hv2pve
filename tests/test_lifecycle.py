@@ -215,9 +215,10 @@ class LifecycleTests(unittest.TestCase):
 
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
+        disk=patch('capacity.appliance',return_value={'total_bytes':2**40,'free_bytes':2**40});disk.start();self.addCleanup(disk.stop)
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
         self.workspace=Workspace(self.root,None);self.jobs=ConsoleJobs(self.workspace);self.addCleanup(self.jobs.close)
-        self.id=str(uuid.uuid4());s=MigrationState(self.id);s.source={'vm_name':'LAB'};s.save(self.workspace.states/(self.id+'.json'))
+        self.id=str(uuid.uuid4());s=MigrationState(self.id);s.source={'vm_name':'LAB','disks':[{'VirtualSizeBytes':1024**3}]};s.save(self.workspace.states/(self.id+'.json'))
 
     def rejected_fixture(self):
         state=self.workspace.state(self.id);state.phase='DISCOVERED';state.source['vm_id']=str(uuid.uuid4());state.source['disk_count']=1;state.save(self.workspace.states/(self.id+'.json'))

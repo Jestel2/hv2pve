@@ -29,6 +29,8 @@ from state import MigrationState, atomic_json, utc_now
 from lifecycle import Lifecycle, ACTIONS as LIFECYCLE_ACTIONS, CONFIRMED, file_hash
 from datetime import datetime, timezone
 import guided_run
+import capacity
+from task_management import TaskManagement, Cancelled
 
 
 class ConsoleJobs:
@@ -49,6 +51,7 @@ class ConsoleJobs:
         self.pool=ThreadPoolExecutor(max_workers=2)
         self.active=set()
         self.current=threading.local()
+        self.management=TaskManagement(self)
         for path in self.directory.glob('*.json'):
             record=json.loads(path.read_text())
             if record['status'] in {'QUEUED','RUNNING'}:
@@ -74,8 +77,9 @@ class ConsoleJobs:
 
     def list(self):
         values=[]
-        for record in [r for r in self.records() if not r.get('guided_parent')][:100]:
+        for record in [r for r in self.records() if not r.get('guided_parent') and not r.get('archived_at')][:100]:
             value=self.public_job(record)
+            value['cancel_requested']=self.management.requested(record)
             if record.get('recovery_required') and self.validation_rejection(record):
                 # Legacy jobs remain blocked until live inspection, but a
                 # completed rejected request must not advertise Resume.
@@ -111,6 +115,8 @@ class ConsoleJobs:
             raise ValueError('Type the exact source VM name to confirm this stage')
         digest=hashlib.sha256(json.dumps(body,sort_keys=True).encode()).hexdigest()
         with self.mutex:
+            if migration and (self.management.archives/'migrations'/migration/'cleanup.json').exists():
+                raise ValueError('This migration is being cleaned up or is archived')
             records=self.records()
             for old in records:
                 requests=[{'request_id':old.get('request_id'),'digest':old.get('digest')},*old.get('recovery_requests',[])]
@@ -122,7 +128,7 @@ class ConsoleJobs:
             if key in self.active or (environment_action and self.active) or 'environment' in self.active:
                 raise ValueError('A conflicting job is already running')
             settings=self.connections.settings();environment=self.workspace.environment()
-            owner=next((r for r in records if r.get('guided') and r.get('migration_id')==migration and r['status']!='SUCCEEDED'),None)
+            owner=next((r for r in records if r.get('guided') and r.get('migration_id')==migration and r['status'] not in {'SUCCEEDED','CANCELLED'} and not r.get('archived_at')),None)
             if owner and action not in {'continue-run','inspect-workflow','inspect-guest','inspect-recovery','resume-job'}:
                 raise ValueError('This migration belongs to a guided run; continue or inspect that run')
             if owner and action in {'inspect-recovery','resume-job'} and body.get('recovery_job')!=owner['id']:
@@ -137,7 +143,7 @@ class ConsoleJobs:
                 return submitted
             if action=='resume-job':
                 original=next((r for r in records if r['id']==body.get('recovery_job') and r['migration_id']==migration),None)
-                if not original or original['status'] not in {'FAILED','INTERRUPTED'} or not original.get('request'):
+                if not original or original.get('archived_at') or original['status'] not in {'FAILED','INTERRUPTED'} or not original.get('request'):
                     raise ValueError('Select a retained recoverable job for this migration')
                 if original.get('source_terminal_failure') or original.get('recovery_resolved') or self.validation_rejection(original):
                     raise ValueError('This operation has finished unsuccessfully and cannot be resumed')
@@ -146,6 +152,7 @@ class ConsoleJobs:
                     raise ValueError('Inspect this interrupted job before resuming it')
                 if original['settings']!=settings or original['environment']!=environment:
                     raise ValueError('Restore this job’s original connection and environment settings before recovery')
+                (self.management.controls/(original['id']+'.json')).unlink(missing_ok=True)
                 original.setdefault('attempts',[]).append({k:original.get(k) for k in ('status','error','finished_at')})
                 original.setdefault('recovery_requests',[]).append({'request_id':request_id,'digest':digest})
                 original.update(status='QUEUED',stage='Resuming inspected checkpoints',error=None)
@@ -160,10 +167,19 @@ class ConsoleJobs:
                     'action':action,'status':'QUEUED','stage':'Queued','created_at':utc_now(),'error':None,
                     'request':body,'settings':settings,'environment':environment}
             if action=='start-run':record['guided']=guided_run.make_plan(state,body)
+            needs_space=action in {'baseline','sync','final-sync','start-run'}
+            if needs_space:
+                reserved=sum(r.get('storage_reservation',0) for r in records if r['status'] in {'QUEUED','RUNNING'} and not r.get('guided_parent'))
+                budget='sync' if action=='start-run' and state.phase!='DISCOVERED' else action
+                record['storage_reservation']=capacity.require(self.workspace.root,state,budget,reserved)
             atomic_json(self.directory/(record['id']+'.json'),record)
             submitted=self.public_job(record);self.active.add(key)
             self.pool.submit(self.run,record,body,settings,environment,key)
             return submitted
+
+    def reserved_by_others(self,record):
+        return sum(r.get('storage_reservation',0) for r in self.records()
+                   if r['status'] in {'QUEUED','RUNNING'} and r.get('migration_id')!=record.get('migration_id'))
 
     def stage(self,record,text):
         record.update(stage=text);atomic_json(self.directory/(record['id']+'.json'),record)
@@ -426,6 +442,7 @@ class ConsoleJobs:
         if target.exists():
             if verified(target):return
             raise ValueError('Retained artifact hash differs; preserve and inspect it')
+        capacity.require_transfer(self.workspace.root,metadata['length'])
         partial=target.with_suffix(target.suffix+'.part')
         if partial.exists():
             if partial.is_symlink():raise ValueError('Symlink transfer rejected')
@@ -466,6 +483,7 @@ class ConsoleJobs:
             self.current.parent=parent
             self.current.record=record
             record.update(status='RUNNING',started_at=utc_now());self.stage(record,'Checking connections')
+            if parent is None:self.management.checkpoint(record)
             action=body['action']
             if action=='start-run':
                 result=guided_run.execute(self,record,settings,environment,key)
@@ -517,6 +535,7 @@ class ConsoleJobs:
                     if state.phase!='DISCOVERED' and not completed:raise ValueError('Baseline capture requires DISCOVERED state')
                     proof=state.cutover.get('checkpoints',{}).get('preflight',{})
                     if not proof.get('passed'):raise ValueError('Pass live preflight before capturing a baseline')
+                    capacity.require(self.workspace.root,state,'baseline',self.reserved_by_others(record))
                     export_root=self.baseline_export_root(record,settings)
                     root=export_root+'\\'+migration
                     script='& '+q(settings['source_tools']+'\\hyperv\\scripts\\console-baseline.ps1')+' -VMName '+q(state.source['vm_name'])+' -VMId '+q(state.source['vm_id'])+' -MigrationId '+q(migration)+' -ExportRoot '+q(export_root)+' -Helper '+q(settings['native_helper'])+' -Consistency '+q(body.get('consistency','ApplicationConsistent'))
@@ -581,6 +600,8 @@ class ConsoleJobs:
                     else:
                         self.stage(record,'Running '+action);result={'output':self.cli(action,'--state',state_path,*self.remote_flags(connection))}
             record.update(status='WAITING' if record['status']=='WAITING' else 'SUCCEEDED',result=result,recovery_required=False)
+        except Cancelled as error:
+            record.update(status='CANCELLED',stage=str(error),recovery_required=False)
         except Exception as error:
             rejection=self.validation_rejection(record)
             record.update(status='FAILED',error=str(error)[-3000:],
@@ -588,12 +609,18 @@ class ConsoleJobs:
             if rejection:
                 record.update(error=rejection['message'],recovery_resolved=rejection)
         finally:
-            if record['status']!='WAITING':record['finished_at']=utc_now()
-            self.stage(record,record['stage'] if record['status']=='WAITING' else record['status'].title())
-            self.current.record=previous if parent else None
-            self.current.parent=None
-            if not parent:
-                with self.mutex:self.active.discard(key)
+            # Serialize final publication with cancellation of a waiting run;
+            # either ordering retains the stop request and the operation result.
+            with self.mutex:
+                if parent is None and record['status'] in {'SUCCEEDED','WAITING'} and self.management.requested(record):
+                    record.update(status='CANCELLED',recovery_required=False)
+                if record['status']!='WAITING':record['finished_at']=utc_now()
+                label=('Cancelled at an operation boundary; completed work retained' if record['status']=='CANCELLED'
+                       else record['stage'] if record['status']=='WAITING' else record['status'].title())
+                self.stage(record,label)
+                self.current.record=previous if parent else None
+                self.current.parent=None
+                if not parent:self.active.discard(key)
 
     def baseline_export_root(self, record, settings):
         """New attempts get distinct roots; resumed legacy tasks keep theirs.
@@ -746,6 +773,7 @@ class ConsoleJobs:
         else:
             if state.phase not in {'TESTED','SYNCING'}:raise ValueError('Sync requires a tested destination')
             lifecycle.check_pair(destination_state='stopped',bridge=state.destination['test_vnet'])
+        capacity.require(self.workspace.root,state,'sync',self.reserved_by_others(record))
         capture=record.get('sync_input')
         if not capture:
             capture={'sequence':int(state.sync['sequence'])+1,'base':state.sync['authoritative_reference_point']}

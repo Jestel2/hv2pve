@@ -17,6 +17,7 @@ import os
 import uuid
 from typing import Any
 
+import capacity
 from guests import PROFILES, guest_plan
 from state import MigrationState, utc_now
 from lifecycle import workflow_view
@@ -132,6 +133,7 @@ class Workspace:
 
     def with_rehearsal(self, state):
         value=self.public_state(state)
+        value['storage']=capacity.estimate(self.root,state,'baseline' if state.phase=='DISCOVERED' else 'sync')
         # Discovery is metadata only. Import still checks exact disk proof,
         # retained snapshots and live closing state under operator confirmation.
         available=False
@@ -206,10 +208,12 @@ class Workspace:
             destination_name_detail = f"Allocated destination VM {allocated_vmid} must retain the selected name {destination_name!r}"
         check("Destination name", destination_name_ok, destination_name_detail)
         check("Storage", environment.get("storage") in inventory.get("storages", []), "Destination storage must be observed")
+        space=capacity.estimate(self.root,state,"baseline" if state.phase=="DISCOVERED" else "sync")
+        check("Appliance staging space",space["passed"],space["detail"])
         check("Baseline", bool(state.validation.get("baseline_verified")), "A verified baseline is required before seeding")
         profile = state.source.get("guest_profile")
         preparation = guest_plan(profile, state.source) if profile else None
         return {"migration_id": state.migration_id, "phase": state.phase, "checked_at": utc_now(),
                 "inventory_observed_at": inventory.get("observed_at"), "checks": checks,
                 "guest_preparation": preparation, "execution_enabled": False,
-                "note": "Metadata preflight only. Remote permissions, storage capacity and live host readiness are not checked."}
+                "note": "Metadata preflight only. Local staging capacity is checked; remote permissions, remote capacity and live host readiness are not checked."}

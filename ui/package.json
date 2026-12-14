@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "build": "vite build",
-    "test": "node scripts/verify.mjs && node scripts/verify-workspace.mjs && node scripts/verify-console.mjs && node scripts/verify-lifecycle.mjs && node scripts/verify-action-feedback.mjs && node scripts/verify-guided.mjs",
+    "test": "node scripts/verify.mjs && node scripts/verify-workspace.mjs && node scripts/verify-console.mjs && node scripts/verify-lifecycle.mjs && node scripts/verify-action-feedback.mjs && node scripts/verify-guided.mjs && node scripts/verify-task-management.mjs",
     "prebuild": "python3 ../scripts/export-guest-profiles.py"
   },
   "dependencies": {

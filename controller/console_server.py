@@ -8,6 +8,7 @@ insecure-lab flag is an explicit development exception, never an automatic
 fallback. All mutations require an authenticated same-origin JSON request.
 """
 import argparse
+import capacity
 from functools import partial
 from http.server import ThreadingHTTPServer
 import json
@@ -49,12 +50,15 @@ class ConsoleHandler(Handler):
         try:
             if path=='/api/workspace':
                 return self.json_response({**self.workspace.overview(),'execution_enabled':True,
-                                          'connections':self.jobs.connections.public(),'jobs':self.jobs.list(),'console':True})
+                                          'connections':self.jobs.connections.public(),'jobs':self.jobs.list(),'console':True,
+                                          'appliance_storage':capacity.appliance(self.workspace.root)})
             if path=='/api/jobs':return self.json_response(self.jobs.list())
+            cleanup=re.fullmatch(r'/api/migrations/([a-f0-9-]+)/cleanup-plan',path)
+            if cleanup:return self.json_response(self.jobs.management.plan(cleanup.group(1)))
             report=re.fullmatch(r'/api/migrations/([a-f0-9-]+)/report',path)
             if report:return self.json_response(self.workspace.report(report.group(1)))
             return super().do_GET()
-        except (ValueError,OSError) as error:return self.json_response({'error':str(error)},400)
+        except (ValueError,OSError,RuntimeError) as error:return self.json_response({'error':str(error)},400)
 
     def do_POST(self):
         path=urlsplit(self.path).path
@@ -71,6 +75,13 @@ class ConsoleHandler(Handler):
                 token=self.auth.login(payload,self.client_address[0])
                 return self.json_response({'authenticated':True},cookie='hv2pve_session='+token)
             if not self.authorized():return
+            control=re.fullmatch(r'/api/jobs/([a-f0-9-]+)/(cancel|archive)',path)
+            if control:
+                if payload!={'confirm':True}:raise ValueError('Confirm the task action')
+                method=self.jobs.management.cancel if control.group(2)=='cancel' else self.jobs.management.archive_job
+                return self.json_response(method(control.group(1)))
+            cleanup=re.fullmatch(r'/api/migrations/([a-f0-9-]+)/cleanup',path)
+            if cleanup:return self.json_response(self.jobs.management.cleanup(cleanup.group(1),payload))
             if path=='/api/logout':
                 self.auth.logout(self.headers.get('Cookie',''));return self.json_response({'authenticated':False},cookie='hv2pve_session=; Max-Age=0')
             if path in {'/api/environment','/api/connections','/api/connections/identity','/api/connections/scan','/api/connections/trust'} and self.jobs.active:

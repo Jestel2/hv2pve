@@ -30,7 +30,7 @@
   let w = $derived(migration.workflow);
   let windows = $derived((migration.guest_profile || '').startsWith('windows'));
   let jobs = $derived((data.jobs || []).filter(j => j.migration_id === migration.id));
-  let guided = $derived(jobs.find(j=>j.guided));
+  let guided = $derived(jobs.find(j=>j.guided && j.status!=='CANCELLED'));
   let activeJob = $derived(jobs.find(j => ['QUEUED', 'RUNNING'].includes(j.status)));
   let globallyBusy = $derived(requestBusy || submitting || Boolean(connectionError) || sessionExpired || submission?.state==='uncertain' || (data.jobs || []).some(j => ['QUEUED', 'RUNNING'].includes(j.status)));
   let recovery = $derived(jobs.find(j => ['FAILED', 'INTERRUPTED'].includes(j.status) && j.recovery_required));
@@ -91,7 +91,7 @@
     {#if connectionError || sessionExpired}<div class="action-receipt receipt-error" role="alert"><strong>{sessionExpired?'Sign in required':'Status updates unavailable'}</strong><p>{sessionExpired?'Your session expired. Sign in again to see current progress.':connectionError}</p>{#if sessionExpired}<a class="secondary" href="/">Sign in again</a>{:else}<button class="secondary" disabled={requestBusy||submitting} onclick={() => run(refresh)}>Refresh status</button>{/if}</div>{/if}
     {#if w}<div class="operation-facts"><span>Source <strong>{w.source_state}</strong></span><span>Destination <strong>{migration.destination_vmid ? `VM ${migration.destination_vmid} · ${w.destination_powered_on ? 'running' : 'stopped'}` : 'Not created'}</strong></span><span>Verified sync <strong>{w.sequence}</strong></span></div><p class="flow-caption">Recorded controller state · {date(migration.updated_at)}</p>{/if}
     {#if !recovery && (guided || (!advanced && guidedAvailable))}
-      <GuidedMigration {migration} job={guided} disabled={disabled} {act}/>
+      <GuidedMigration {migration} job={guided} disabled={disabled || (!guided && migration.storage?.passed===false)} {act}/>
     {:else if activeJob}
       <div class="running-operation" role="status" aria-live="polite"><progress aria-label="Migration operation running"></progress><p>{Math.floor(elapsed / 60)}m {elapsed % 60}s elapsed · Checkpoints are saved as operations finish.</p></div><p>You can leave this page and return. The server owns the job.</p>
     {:else if recovery}

@@ -26,9 +26,9 @@ try {
   await page.goto('http://127.0.0.1:18090');
   await page.getByRole('heading', { name: 'Bring your own environment' }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Export receipt' }).isDisabled(), true);
-  assert.equal(await page.getByText('HV2PVE-LAB01', { exact: true }).count(), 0);
+  assert.equal(await page.getByText('example-guest', { exact: true }).count(), 0);
   await page.getByRole('link', { name: 'Explore verified lab demo' }).click();
-  await page.getByRole('heading', { name: 'HV2PVE-LAB01', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'example-guest', exact: true }).waitFor();
   await mkdir('../artifacts/ui', { recursive: true });
   await page.screenshot({ path: '../artifacts/ui/desktop.png', fullPage: true });
   const themeSwitch = page.getByRole('switch', { name: 'Dark mode' });
@@ -39,11 +39,11 @@ try {
   assert.equal(await page.locator('#migration-details').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(23, 30, 41)');
   await page.screenshot({ path: '../artifacts/ui/desktop-dark.png', fullPage: true });
   await page.reload();
-  await page.getByRole('heading', { name: 'HV2PVE-LAB01', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'example-guest', exact: true }).waitFor();
   assert.equal(await themeSwitch.getAttribute('aria-checked'), 'true');
   await themeSwitch.click();
   await page.reload();
-  await page.getByRole('heading', { name: 'HV2PVE-LAB01', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'example-guest', exact: true }).waitFor();
   assert.equal(await themeSwitch.getAttribute('aria-checked'), 'false');
   const systemPage = await browser.newPage({ colorScheme: 'dark' });
   await systemPage.goto('http://127.0.0.1:18090/?demo=1');
@@ -60,9 +60,9 @@ try {
   await page.getByRole('tab', { name: /Readiness/ }).click();
   assert.equal(await page.getByText('Application consistency', { exact: true }).count(), 1);
   await page.getByRole('tab', { name: 'Overview', exact: true }).click();
-  await page.getByRole('button', { name: /HV2PVE-LAB01 Linux/ }).click();
+  await page.getByRole('button', { name: /example-guest Linux/ }).click();
   assert.equal(await page.getByRole('tab', { name: 'Overview', exact: true }).count(), 0);
-  await page.getByRole('button', { name: /HV2PVE-LAB01 Linux/ }).click();
+  await page.getByRole('button', { name: /example-guest Linux/ }).click();
   await page.getByRole('textbox', { name: 'Search migrations' }).fill('does not exist');
   await page.getByText('No migrations match', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Clear filters' }).click();
@@ -72,9 +72,9 @@ try {
   console.log('interactions passed');
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export receipt' }).click();
-  assert.equal((await download).suggestedFilename(), 'hv2pve-lab-receipt.json');
+  assert.equal((await download).suggestedFilename(), 'hv2pve-synthetic-example.json');
   await page.getByRole('button', { name: 'Infrastructure', exact: true }).click();
-  await page.getByRole('heading', { name: 'hv2pve-hv01', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'hyperv.example.invalid', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Validation', exact: true }).click();
   await page.getByRole('heading', { name: 'Native RCT rehearsal passed' }).waitFor();
   await page.getByText('Windows 11', { exact: true }).click();
@@ -88,7 +88,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.deepEqual(errors, []);
   await page.goto(new URL('../dist/index.html', import.meta.url).href);
-  await page.getByRole('heading', { name: 'HV2PVE-LAB01', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'example-guest', exact: true }).waitFor();
   temporary = await mkdtemp(join(tmpdir(), 'hv2pve-ui-'));
   const receiptPath = join(temporary, 'receipt.json');
   const receipt = JSON.parse(await readFile('src/demo.json', 'utf8'));

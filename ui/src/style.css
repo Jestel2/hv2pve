@@ -34,3 +34,11 @@ button.brand{border:0;background:none}button.brand:hover{opacity:.85}
 .checkpoint-checks label,.checkpoint-label{min-height:40px;padding:8px 0;margin:0;cursor:pointer}
 
 .guided-setup select{max-width:540px}.guided-setup label{display:block;margin-top:14px;font-size:12px}.guided-setup h4,.guided-checkpoint h4{font-size:16px;margin:20px 0 8px}.advanced-toggle{display:block;margin-top:24px}.guided-stages{list-style:none;padding:0}.guided-stages li{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-bottom:1px solid var(--line);font-size:12px}.guided-stages small{color:var(--text-secondary)}.guided-stages [aria-current=step]{color:var(--accent);font-weight:600}
+
+.storage-summary { padding: 1rem 0; border-top: 1px solid var(--line); }
+.storage-summary span { display: block; margin-top: .35rem; }
+.task-cleanup p { margin: .75rem 0; }
+.cleanup-preview { margin-top: 1rem; }
+.cleanup-preview code { overflow-wrap: anywhere; }
+.cleanup-preview label { display: grid; gap: .4rem; margin: 1rem 0; }
+.task-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; justify-content: flex-end; }
