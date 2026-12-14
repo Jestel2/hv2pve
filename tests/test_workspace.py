@@ -34,6 +34,44 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("disks", result)
         self.assertFalse(self.workspace.preflight(result["id"])["execution_enabled"])
 
+    def test_default_and_custom_destination_names_are_persisted(self):
+        default = self.workspace.create({"source_id": "source-1"})
+        self.assertEqual(default["destination_name"], "guest-DEST")
+
+        custom_workspace = Workspace(self.root / "custom-workspace", self.inventory)
+        custom = custom_workspace.create({"source_id": "source-1", "destination_name": "lab-guest-test-2"})
+        state = MigrationState.load(custom_workspace.states / (custom["id"] + ".json"))
+        self.assertEqual(custom["destination_name"], "lab-guest-test-2")
+        self.assertEqual(state.destination["name"], "lab-guest-test-2")
+        check = next(c for c in custom_workspace.preflight(custom["id"])["checks"] if c["name"] == "Destination name")
+        self.assertTrue(check["passed"])
+
+    def test_existing_or_invalid_destination_names_are_rejected_before_record_creation(self):
+        data = json.loads(self.inventory.read_text())
+        data["destinations"] = [{"vmid": 42, "name": "already-used", "node": "pve", "status": "stopped"}]
+        self.inventory.write_text(json.dumps(data))
+        for name in ("already-used", "bad name", "../escape", "-invalid", "x" * 101):
+            with self.subTest(name=name):
+                with self.assertRaises((ValueError, Conflict)):
+                    self.workspace.create({"source_id": "source-1", "destination_name": name})
+        self.assertEqual(self.workspace.all_states(), [])
+
+    def test_default_destination_name_collision_is_rejected(self):
+        data = json.loads(self.inventory.read_text())
+        data["destinations"] = [{"vmid": 103, "name": "guest-DEST", "node": "pve", "status": "running"}]
+        self.inventory.write_text(json.dumps(data))
+        with self.assertRaisesRegex(Conflict, "already exists"):
+            self.workspace.create({"source_id": "source-1"})
+        self.assertEqual(self.workspace.all_states(), [])
+
+    def test_preflight_detects_name_collision_added_after_record_creation(self):
+        record = self.workspace.create({"source_id": "source-1", "destination_name": "selected-target"})
+        data = json.loads(self.inventory.read_text())
+        data["destinations"] = [{"vmid": 103, "name": "selected-target", "node": "pve", "status": "stopped"}]
+        self.inventory.write_text(json.dumps(data))
+        check = next(c for c in self.workspace.preflight(record["id"])["checks"] if c["name"] == "Destination name")
+        self.assertFalse(check["passed"])
+
     def test_concurrent_create_has_exactly_one_record(self):
         def create():
             try:

@@ -1,0 +1,118 @@
+// Browser contract test with an in-memory hypervisor boundary. Backend phase
+// ordering and denied transitions are exercised separately in test_lifecycle.py.
+import { chromium } from 'playwright';
+import { spawn } from 'node:child_process';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+const root = await mkdtemp(join(tmpdir(), 'hv2pve-lifecycle-'));
+const origin = 'http://127.0.0.1:18096';
+const server = spawn('python3', ['../controller/ui_server.py', '--port', '18096', '--workspace-dir', root], {stdio:'ignore'});
+const stamp = () => new Date().toISOString();
+const w = {title:'Validate the latest sync and prepare cutover',steps:[],scope:null,source_state:'Running',destination_powered_on:false,test_network:'isolated-test',cutover_network:'isolated-source',source_stopped_at:null,final_sync_at:null,destination_started_at:null,checkpoints:{},sequence:1,pending_sync:false,production_qualified:false,guest_inspection:{passed:true,observed_at:stamp(),sequence:1,setup:0,oobe:0,audit:0,machine_guid:'preserved-fixture-identity',device_errors:[],drivers:[],desktop_session_present:true}};
+const migration = {id:'2f2c8f4c-7e22-4ac0-b699-4bcf94f3c111',name:'WINDOWS-LAB',source_id:'source',host:'hyperv',guest_profile:'windows-server',generation:2,processor_count:2,memory_startup_bytes:2147483648,disk_count:1,destination_name:'WINDOWS-LAB-DEST',destination_vmid:101,destination_node:'target',phase:'SYNCING',updated_at:stamp(),validation:{baseline_verified:true,isolated_boot_verified:true,last_sync_verified:true,application_verified:true},history:[],workflow:w};
+const data = {environment:{name:'Migration workspace',description:'Staged Windows rehearsal'},inventory:{observed_at:stamp(),sources:[],destinations:[],storages:[]},migrations:[migration],execution_enabled:true,console:true,read_at:stamp(),jobs:[]};
+const requests = []; let deferred = null;
+function phases() {
+  const done = [true,true,true,true,true,!!w.destination_started_at,!!w.checkpoints['cutover-verified'],['ROLLED_BACK','CLOSED'].includes(migration.phase)];
+  const labels = ['Preflight','Baseline','Create destination','Isolated validation','Synchronize','Cutover','Validate destination','Rollback / finish'];
+  w.steps = labels.map((label,i)=>({id:String(i),label,status:done[i]?'complete':i===done.indexOf(false)?'current':'pending'}));
+}
+function apply(action) {
+  migration.updated_at=stamp();
+  if(action==='authorize-cutover'){migration.phase='CUTOVER_IN_PROGRESS';w.scope='isolated-rehearsal';w.title='Shut down the source';}
+  if(action==='stop-source'){w.source_stopped_at=stamp();w.source_state='Off';w.title='Run the final synchronization';}
+  if(action==='final-sync'){w.final_sync_at=stamp();w.sequence=2;w.title='Activate the destination';}
+  if(action==='activate-destination'){w.destination_started_at=stamp();w.destination_powered_on=true;w.guest_inspection=null;w.title='Verify the destination after cutover';}
+  if(action==='inspect-guest'){w.guest_inspection={passed:true,observed_at:stamp(),sequence:2,setup:0,oobe:0,audit:0,machine_guid:'preserved-fixture-identity',device_errors:[],drivers:[],desktop_session_present:true};}
+  if(action==='record-cutover'){migration.phase='CUTOVER_COMPLETE';w.checkpoints['cutover-verified']={at:stamp()};w.title='Destination validated';}
+  if(action==='begin-rollback'){migration.phase='ROLLBACK_IN_PROGRESS';w.destination_powered_on=false;w.retained_snapshot='retained-destination-writes';w.title='Restore the original source';}
+  if(action==='restart-source'){w.source_state='Running';w.checkpoints['source-restarted']={at:stamp()};}
+  if(action==='record-rollback'){migration.phase='ROLLED_BACK';w.checkpoints['rollback-verified']={at:stamp()};w.title='Rollback verified';w.completion={outcome:'ROLLED_BACK',scope:'isolated-rehearsal',completed_at:stamp()};}
+  if(action==='close-migration'){migration.phase='CLOSED';w.title='Migration closed';}
+  phases();
+}
+let browser;
+try {
+  for(let i=0;i<60;i++){try{if((await fetch(origin)).ok)break;}catch{}await pause(100);}
+  browser=await chromium.launch({executablePath:process.env.HV2PVE_CHROMIUM,headless:true});
+  const page=await browser.newPage({viewport:{width:1440,height:1100}});page.setDefaultTimeout(10000);
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/api/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/snapshot')return route.fulfill({status:404,json:{error:'No receipt'}});
+    if(path==='/api/session')return route.fulfill({json:{authenticated:true}});
+    if(path===`/api/migrations/${migration.id}/report`)return route.fulfill({json:{report_version:1,migration}});
+    if(path==='/api/workspace'){phases();return route.fulfill({json:data});}
+    assert.equal(path,'/api/jobs');const body=route.request().postDataJSON();requests.push(body);
+    assert.equal(body.migration_id,migration.id);assert.match(body.request_id,/^[a-f0-9-]{36}$/);
+    if(!['inspect-guest','inspect-recovery'].includes(body.action))assert.equal(body.confirm,migration.name);
+    const job={id:String(requests.length),migration_id:migration.id,action:body.action,status:'SUCCEEDED',stage:'Verified',created_at:stamp(),checkpoints:[]};
+    if(body.action==='stop-source'){job.status='RUNNING';job.stage='Waiting for graceful source shutdown';deferred=job;}
+    else if(body.action==='inspect-recovery'){data.jobs.find(j=>j.id==='interrupted').recovery_inspected_at=stamp();}
+    else apply(body.action);
+    data.jobs.unshift(job);return route.fulfill({status:202,json:job});
+  });
+  await page.goto(origin);await page.locator('.queue-row').first().click();
+  await page.getByRole('list',{name:'Migration phases'}).waitFor();
+  await page.getByText('Prepare cutover',{exact:true}).click();
+  assert.equal(await page.getByRole('button',{name:'Authorize staged cutover'}).isDisabled(),true);
+  for(const checkbox of await page.locator('fieldset').getByRole('checkbox').all())await checkbox.check();
+  await page.getByRole('textbox',{name:'Confirm cutover source'}).fill(migration.name);
+  await page.getByRole('button',{name:'Authorize staged cutover'}).click();
+  await page.getByRole('button',{name:'Shut down source',exact:true}).waitFor();
+  assert.equal(requests[0].scope,'isolated-rehearsal');assert.equal(requests[0].checks.length,5);
+  await page.getByRole('textbox',{name:'Confirm stage source'}).fill(migration.name);
+  await page.getByRole('button',{name:'Shut down source',exact:true}).click();
+  await page.getByRole('progressbar').waitFor();
+  assert.equal(await page.getByRole('button',{name:'Run final synchronization'}).count(),0);
+  await mkdir('../artifacts/ui',{recursive:true});
+  await page.screenshot({path:'../artifacts/ui/lifecycle-running-desktop.png',fullPage:true});
+  apply('stop-source');deferred.status='SUCCEEDED';deferred.stage='Source is off';
+  await page.getByRole('button',{name:'Refresh data'}).click();
+  for(const [button,action] of [['Run final synchronization','final-sync'],['Activate destination','activate-destination']]){
+    await page.getByRole('button',{name:button,exact:true}).waitFor();
+    assert.equal(await page.getByRole('button',{name:button,exact:true}).isDisabled(),true);
+    await page.getByRole('textbox',{name:'Confirm stage source'}).fill(migration.name);
+    await page.getByRole('button',{name:button,exact:true}).click();assert.equal(requests.at(-1).action,action);
+  }
+  await page.getByRole('button',{name:'Record successful cutover'}).waitFor();
+  for(const checkbox of await page.locator('fieldset').getByRole('checkbox').all())await checkbox.check();
+  await page.getByRole('textbox',{name:'Confirm stage source'}).fill(migration.name);
+  assert.equal(await page.getByRole('button',{name:'Record successful cutover'}).isDisabled(),true);
+  await page.getByText('Windows preparation & checks',{exact:false}).first().click();
+  await page.getByRole('button',{name:'Inspect Windows',exact:true}).click();
+  await page.getByRole('button',{name:'Record successful cutover'}).click();
+  await page.getByText('Roll back to the original source',{exact:true}).click();
+  await page.getByRole('checkbox',{name:/destination writes are retained/}).check();
+  await page.getByRole('textbox',{name:'Confirm rollback request'}).fill(migration.name);
+  await page.getByRole('button',{name:'Stop and preserve destination'}).click();
+  await page.getByRole('textbox',{name:'Confirm rollback source'}).fill(migration.name);
+  await page.getByRole('button',{name:'Restart original source'}).click();
+  await page.getByRole('button',{name:'Record successful rollback'}).waitFor();
+  for(const checkbox of await page.locator('fieldset').getByRole('checkbox').all())await checkbox.check();
+  await page.getByRole('button',{name:'Record successful rollback'}).click();
+  await page.getByRole('textbox',{name:'Confirm closure source'}).fill(migration.name);
+  await page.getByRole('button',{name:'Close migration record'}).click();
+  await page.getByRole('heading',{name:'Migration closed',exact:true}).waitFor();
+  const reportLink=page.getByRole('link',{name:'Download migration report'});
+  assert.equal(await reportLink.getAttribute('href'),`/api/migrations/${migration.id}/report`);
+  assert.equal(await page.getByRole('list',{name:'Migration phases'}).locator('li').count(),8);
+  assert.deepEqual(requests.map(r=>r.action),['authorize-cutover','stop-source','final-sync','activate-destination','inspect-guest','record-cutover','begin-rollback','restart-source','record-rollback','close-migration']);
+  await page.getByRole('switch',{name:'Dark mode'}).click();
+  await page.setViewportSize({width:390,height:844});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await page.screenshot({path:'../artifacts/ui/lifecycle-complete-mobile.png',fullPage:true});
+  migration.phase='SYNCING';w.completion=null;data.jobs.unshift({id:'interrupted',migration_id:migration.id,action:'sync',status:'INTERRUPTED',stage:'Interrupted',created_at:stamp(),recovery_required:true,resumable:true,error:'The worker stopped during transfer.'});
+  await page.getByRole('button',{name:'Refresh data'}).click();
+  await page.getByRole('heading',{name:'Inspect before continuing'}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Capture and apply sync'}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Resume verified checkpoints'}).count(),0);
+  await page.getByRole('button',{name:'Inspect interrupted job'}).click();
+  await page.getByRole('button',{name:'Resume verified checkpoints'}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Resume verified checkpoints'}).isDisabled(),true);
+  assert.deepEqual(errors,[]);
+  console.log('PASS: staged UI cutover/rollback, exact confirmations, live running checkpoint, Windows gate, close outcome, interrupted-job inspection, dark/mobile layout.');
+} finally {await browser?.close();server.kill();await rm(root,{recursive:true,force:true});}

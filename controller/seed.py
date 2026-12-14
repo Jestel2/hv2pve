@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Any
 
 from process import CommandError, run
@@ -130,6 +131,7 @@ def seed_destination(
     cleanup_on_failure: bool = True,
     guest_profile: str | None = None,
     confirmed_guest_checks: set[str] | None = None,
+    destination_name: str | None = None,
 ) -> dict[str, Any]:
     if test_vnet == production_vnet:
         raise ValueError("test_vnet and production_vnet must be different")
@@ -144,7 +146,9 @@ def seed_destination(
     if profile_plan and profile_plan["blockers"]:
         raise ValueError("guest preparation blocked: " + "; ".join(profile_plan["blockers"]))
     profile = PROFILES[guest_profile] if guest_profile else None
-    name = str(source.get("vm_name") or f"hv2pve-{state.migration_id[:8]}")
+    name = str(destination_name or state.destination.get("name") or source.get("vm_name") or f"hv2pve-{state.migration_id[:8]}").strip()
+    if not name or len(name) > 100 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+        raise ValueError("destination name must be 1-100 letters, digits, dots, underscores or hyphens and start with a letter or digit")
     generation = int(source.get("generation") or 2)
     cores = int(source.get("processor_count") or source.get("ProcessorCount") or 2)
     memory_bytes = int(
@@ -222,6 +226,7 @@ def seed_destination(
         pve.set_boot_order(vmid, f"{disk_bus}0")
         pve.snapshot(vmid, "hv2pve-baseline")
         return {
+            "name": name,
             "proxmox_node": pve.host,
             "proxmox_vmid": vmid,
             "guest_os": guest_os,

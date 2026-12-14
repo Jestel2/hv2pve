@@ -4,7 +4,8 @@ The HTTP layer authenticates one operator before submission. Job inputs select
 an action and owned migration; scripts, state paths and transfers are generated
 server-side. Request IDs make uncertain submissions idempotent. A singleton
 worker and per-migration leases reject overlapping work. Restarted jobs become
-INTERRUPTED, never silently replayed. Production cutover is not exposed here.
+INTERRUPTED, never silently replayed. Lifecycle actions use scoped authorization
+and durable checkpoints; recovery resumes the original captured job inputs.
 """
 from concurrent.futures import ThreadPoolExecutor
 import base64
@@ -24,10 +25,12 @@ import uuid
 from connections import Connections
 from guests import PROFILES
 from state import MigrationState, atomic_json, utc_now
+from lifecycle import Lifecycle, ACTIONS as LIFECYCLE_ACTIONS, CONFIRMED, file_hash
+from datetime import datetime, timezone
 
 
 class ConsoleJobs:
-    actions={'discover','test-connections','prepare-source','preflight','baseline','seed','sync','test-start','test-stop','mark-tested'}
+    actions={'discover','test-connections','prepare-source','preflight','baseline','seed','sync','test-start','test-stop','mark-tested','final-sync','inspect-recovery','resume-job'} | LIFECYCLE_ACTIONS
     helper_release_api='https://api.github.com/repos/Jestel2/hv2pve/releases/latest'
     helper_asset_name='hv2pve-rct-win-x64.exe'
 
@@ -43,20 +46,37 @@ class ConsoleJobs:
         self.mutex=threading.RLock()
         self.pool=ThreadPoolExecutor(max_workers=2)
         self.active=set()
+        self.current=threading.local()
         for path in self.directory.glob('*.json'):
             record=json.loads(path.read_text())
             if record['status'] in {'QUEUED','RUNNING'}:
-                record.update(status='INTERRUPTED',error='Worker restarted; inspect source and destination before retrying',finished_at=utc_now())
+                record.update(status='INTERRUPTED',recovery_required=True,error='Worker restarted; inspect source and destination before retrying',finished_at=utc_now())
                 atomic_json(path,record)
 
     def close(self):
         self.pool.shutdown(wait=True);os.close(self.lease)
 
+    def records(self):
+        # Idempotency and conflict checks cover the complete journal, even when
+        # the UI only displays the most recent records.
+        return sorted([json.loads(p.read_text()) for p in self.directory.glob('*.json')],
+                      key=lambda j:j['created_at'], reverse=True)
+
+    @staticmethod
+    def public_job(record):
+        value={k:v for k,v in record.items() if k not in {'request','settings','environment','source_task','cli_steps'}}
+        value['checkpoints']=[{'label':step['label'],'status':step['status']} for step in record.get('cli_steps',{}).values()]
+        value['checkpoints'] += [{'label':name,'status':step['status']} for name,step in record.get('effects',{}).items()]
+        value['resumable']=bool(record.get('request')) and record.get('recovery_required',False)
+        return value
+
     def list(self):
-        return sorted([json.loads(p.read_text()) for p in self.directory.glob('*.json')],key=lambda j:j['created_at'],reverse=True)[:100]
+        return [self.public_job(r) for r in self.records()[:100]]
 
     def submit(self,payload):
-        if not isinstance(payload,dict) or set(payload)-{'action','migration_id','request_id','consistency','checks'}:
+        allowed={'action','migration_id','request_id','consistency','checks','confirm','scope',
+                 'driver_iso','catalog_sha256','recovery_job'}
+        if not isinstance(payload,dict) or set(payload)-allowed:
             raise ValueError('Unknown job fields')
         action=payload.get('action')
         if action not in self.actions:raise ValueError('Unsupported console action')
@@ -65,27 +85,55 @@ class ConsoleJobs:
         migration=body.get('migration_id')
         environment_action=action in {'discover','test-connections','prepare-source'}
         if environment_action and migration:raise ValueError('Environment job must not select a migration')
-        if not environment_action:self.workspace.state(migration)
+        state=None if environment_action else self.workspace.state(migration)
         if 'consistency' in body and action!='baseline':raise ValueError('Consistency is only used by baseline')
         if body.get('consistency','ApplicationConsistent') not in {'ApplicationConsistent','CrashConsistent'}:raise ValueError('Unknown consistency')
-        if 'checks' in body and action not in {'seed','mark-tested'}:raise ValueError('Checks are not used by this operation')
         if not isinstance(body.get('checks',[]),list) or any(not isinstance(c,str) for c in body.get('checks',[])):raise ValueError('Invalid preparation checks')
+        permitted={'confirm':CONFIRMED|{'final-sync','resume-job'},'scope':{'authorize-cutover'},
+                   'driver_iso':{'prepare-windows-hardware'},'catalog_sha256':{'install-windows-driver'},
+                   'recovery_job':{'inspect-recovery','resume-job'},
+                   'checks':{'seed','mark-tested','authorize-cutover','record-cutover','begin-rollback','record-rollback'}}
+        for field,actions in permitted.items():
+            if field in body and action not in actions:raise ValueError(field+' is not used by this operation')
+        if action in CONFIRMED|{'final-sync','resume-job'} and body.get('confirm')!=state.source['vm_name']:
+            raise ValueError('Type the exact source VM name to confirm this stage')
         digest=hashlib.sha256(json.dumps(body,sort_keys=True).encode()).hexdigest()
         with self.mutex:
-            for old in self.list():
-                if old['request_id']==request_id:
-                    if old['digest']!=digest:raise ValueError('Request ID belongs to another operation')
-                    return old
+            records=self.records()
+            for old in records:
+                requests=[{'request_id':old.get('request_id'),'digest':old.get('digest')},*old.get('recovery_requests',[])]
+                for prior in requests:
+                    if prior['request_id']==request_id:
+                        if prior['digest']!=digest:raise ValueError('Request ID belongs to another operation')
+                        return self.public_job(old)
             key=migration or 'environment'
             if key in self.active or (environment_action and self.active) or 'environment' in self.active:
                 raise ValueError('A conflicting job is already running')
-            record={'id':str(uuid.uuid4()),'request_id':request_id,'digest':digest,'migration_id':migration,
-                    'action':action,'status':'QUEUED','stage':'Queued','created_at':utc_now(),'error':None}
-            # Freeze placement at submission; future environment edits cannot
-            # redirect an already-running job to a different hypervisor.
             settings=self.connections.settings();environment=self.workspace.environment()
+            if action=='resume-job':
+                original=next((r for r in records if r['id']==body.get('recovery_job') and r['migration_id']==migration),None)
+                if not original or original['status'] not in {'FAILED','INTERRUPTED'} or not original.get('request'):
+                    raise ValueError('Select a retained recoverable job for this migration')
+                inspected=original.get('recovery_inspected_at')
+                if not inspected or (datetime.now(timezone.utc)-datetime.fromisoformat(inspected)).total_seconds()>300:
+                    raise ValueError('Inspect this interrupted job before resuming it')
+                if original['settings']!=settings or original['environment']!=environment:
+                    raise ValueError('Restore this job’s original connection and environment settings before recovery')
+                original.setdefault('attempts',[]).append({k:original.get(k) for k in ('status','error','finished_at')})
+                original.setdefault('recovery_requests',[]).append({'request_id':request_id,'digest':digest})
+                original.update(status='QUEUED',stage='Resuming inspected checkpoints',error=None)
+                atomic_json(self.directory/(original['id']+'.json'),original)
+                submitted=self.public_job(original);self.active.add(key)
+                self.pool.submit(self.run,original,original['request'],settings,environment,key)
+                return submitted
+            if migration and action not in {'preflight','inspect-workflow','inspect-guest','inspect-recovery'}:
+                if any(r.get('migration_id')==migration and r.get('recovery_required') and r['status'] in {'FAILED','INTERRUPTED'} for r in records):
+                    raise ValueError('Inspect and resume the retained interrupted job before another mutation')
+            record={'id':str(uuid.uuid4()),'request_id':request_id,'digest':digest,'migration_id':migration,
+                    'action':action,'status':'QUEUED','stage':'Queued','created_at':utc_now(),'error':None,
+                    'request':body,'settings':settings,'environment':environment}
             atomic_json(self.directory/(record['id']+'.json'),record)
-            submitted=dict(record);self.active.add(key)
+            submitted=self.public_job(record);self.active.add(key)
             self.pool.submit(self.run,record,body,settings,environment,key)
             return submitted
 
@@ -93,10 +141,47 @@ class ConsoleJobs:
         record.update(stage=text);atomic_json(self.directory/(record['id']+'.json'),record)
 
     def cli(self,*args):
-        path=Path(__file__).with_name('hv2pve.py')
-        result=subprocess.run(['python3',str(path),*map(str,args)],capture_output=True,text=True,timeout=86400)
-        if result.returncode:raise RuntimeError(result.stderr[-3000:] or result.stdout[-3000:])
-        return result.stdout[-8192:]
+        """Own one CLI invocation and consume its durable exit receipt on resume.
+
+        Missing or failed receipts never authorize rerunning disk imports or
+        writes. A surviving helper can finish after the HTTP worker exits.
+        """
+        argv=['python3',str(Path(__file__).with_name('hv2pve.py')),*map(str,args)]
+        record=getattr(getattr(self,'current',None),'record',None)
+        if record is None:
+            result=subprocess.run(argv,capture_output=True,text=True,timeout=86400)
+            if result.returncode:raise RuntimeError(result.stderr[-3000:] or result.stdout[-3000:])
+            return result.stdout[-16384:]
+        identity=hashlib.sha256(json.dumps(argv).encode()).hexdigest()[:24]
+        directory=self.directory/record['id'];directory.mkdir(mode=0o700,exist_ok=True)
+        request=directory/(identity+'.request.json');receipt=directory/(identity+'.result.json')
+        steps=record.setdefault('cli_steps',{})
+        process=None
+        if identity not in steps:
+            atomic_json(request,{'argv':argv})
+            steps[identity]={'label':str(args[0]).replace('-',' '),'status':'STARTED'}
+            self.stage(record,steps[identity]['label'])
+            process=subprocess.Popen(['python3',str(Path(__file__).with_name('durable_cli.py')),str(request),str(receipt)],
+                                     stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+            steps[identity]['pid']=process.pid
+            # Linux process start ticks distinguish PID reuse after a restart.
+            stat=Path('/proc/'+str(process.pid)+'/stat')
+            steps[identity]['start_ticks']=stat.read_text().split()[21] if stat.exists() else None
+            self.stage(record,steps[identity]['label'])
+        deadline=time.monotonic()+86400
+        while not receipt.exists():
+            step=steps[identity];pid=step.get('pid');stat=Path('/proc/'+str(pid)+'/stat')
+            if not pid or not stat.exists() or stat.read_text().split()[21]!=step.get('start_ticks'):
+                raise RuntimeError('CLI completion is uncertain: '+str(args[0])+'. Inspect retained state; the command will not be replayed.')
+            if time.monotonic()>deadline:raise TimeoutError('CLI still running; resume inspection later')
+            time.sleep(.25)
+        result=json.loads(receipt.read_text())
+        if process is not None:process.wait(timeout=5)
+        if result.get('returncode')!=0:
+            steps[identity]['status']='BLOCKED';self.stage(record,'CLI needs inspection')
+            raise RuntimeError('Retained CLI failed; it will not be replayed: '+result.get('stderr','')[-3000:])
+        steps[identity]['status']='SUCCEEDED';self.stage(record,steps[identity]['label'])
+        return result.get('stdout','')
 
     def remote_flags(self,connection):
         host,user,port=connection.endpoint('proxmox')
@@ -112,21 +197,30 @@ class ConsoleJobs:
 
     def source_task(self,connection,record,script,root):
         q=connection.literal
-        task='HV2PVE-Console-'+record['id']
-        file=root+'\\job-'+record['id']+'.ps1'
-        status=root+'\\job-'+record['id']+'.json'
-        # Contains operations only. Credentials and session tokens never enter
-        # source scripts, task arguments, job records or logs.
-        wrapper="$ErrorActionPreference='Stop';try{"+script+";@{status='SUCCEEDED'}|ConvertTo-Json|Set-Content -LiteralPath "+q(status)+" -Encoding utf8}catch{@{status='FAILED';error=$_.Exception.Message}|ConvertTo-Json|Set-Content -LiteralPath "+q(status)+" -Encoding utf8;throw}"
-        encoded=base64.b64encode(wrapper.encode()).decode()
-        connection.powershell('New-Item -ItemType Directory -Path '+q(root)+' -Force|Out-Null;[IO.File]::WriteAllBytes('+q(file)+',[Convert]::FromBase64String('+q(encoded)+'));$a=New-ScheduledTaskAction -Execute powershell.exe -Argument '+q('-NoProfile -ExecutionPolicy Bypass -File "'+file+'"')+';$p=New-ScheduledTaskPrincipal -UserId SYSTEM -LogonType ServiceAccount -RunLevel Highest;Register-ScheduledTask -TaskName '+q(task)+' -Action $a -Principal $p|Out-Null;Start-ScheduledTask -TaskName '+q(task))
+        task='HV2PVE-Console-'+record['id'];file=root+'\\job-'+record['id']+'.ps1';status=file+'.json'
+        nonce=record['id']
+        wrapper="$ErrorActionPreference='Stop';try{"+script+";@{nonce='"+nonce+"';status='SUCCEEDED'}|ConvertTo-Json|Set-Content -LiteralPath "+q(status)+" -Encoding utf8}catch{@{nonce='"+nonce+"';status='FAILED';error=$_.Exception.Message}|ConvertTo-Json|Set-Content -LiteralPath "+q(status)+" -Encoding utf8;throw}"
+        digest=hashlib.sha256(wrapper.encode()).hexdigest()
+        old=record.get('source_task')
+        if old and old['sha256']!=digest:raise ValueError('Recovery source command differs from the retained task')
+        if not old:
+            record['source_task']={'task':task,'file':file,'receipt':status,'sha256':digest,'nonce':nonce}
+            self.stage(record,'Submitting retained source task')
+            encoded=base64.b64encode(wrapper.encode()).decode()
+            connection.powershell('if((Test-Path -LiteralPath '+q(file)+') -or (Get-ScheduledTask -TaskName '+q(task)+' -ErrorAction SilentlyContinue)){throw "Task already exists; inspect it"};New-Item -ItemType Directory -Path '+q(root)+' -Force|Out-Null;[IO.File]::WriteAllBytes('+q(file)+',[Convert]::FromBase64String('+q(encoded)+'));$a=New-ScheduledTaskAction -Execute powershell.exe -Argument '+q('-NoProfile -ExecutionPolicy Bypass -File "'+file+'"')+';$p=New-ScheduledTaskPrincipal -UserId SYSTEM -LogonType ServiceAccount -RunLevel Highest;Register-ScheduledTask -TaskName '+q(task)+' -Action $a -Principal $p|Out-Null;Start-ScheduledTask -TaskName '+q(task))
         deadline=time.monotonic()+86400
         while time.monotonic()<deadline:
             outcome=self.read_source(connection,status)
             if outcome:
+                if outcome.get('nonce')!=nonce:raise ValueError('Source receipt belongs to another submission')
                 if outcome.get('status')!='SUCCEEDED':raise RuntimeError(outcome.get('error','Source operation failed'))
-                connection.powershell('Unregister-ScheduledTask -TaskName '+q(task)+' -Confirm:$false')
-                return
+                # Keep the task and frozen receipt. They prevent a later retry
+                # from creating a second capture after a transport interruption.
+                return outcome
+            if old:
+                observation=json.loads(connection.powershell('$t=Get-ScheduledTask -TaskName '+q(task)+' -ErrorAction SilentlyContinue;@{exists=($null -ne $t);state=if($t){$t.State.ToString()}else{"Missing"}}|ConvertTo-Json -Compress'))
+                if not observation['exists'] or observation['state']!='Running':
+                    raise RuntimeError('Source receipt missing and task not running; submission is uncertain and will not be repeated')
             time.sleep(5)
         raise TimeoutError('Source task still pending; inspect retained task '+task)
 
@@ -250,7 +344,17 @@ class ConsoleJobs:
             raise
 
     def transfer(self,connection,remote,target,metadata,manifest_name):
-        if target.exists() or target.with_suffix(target.suffix+'.part').exists():raise ValueError('Existing transfer requires inspection')
+        def verified(path):
+            return path.stat().st_size==metadata['length'] and file_hash(path)==metadata['sha256']
+        if target.is_symlink():raise ValueError('Symlink artifact rejected')
+        if target.exists():
+            if verified(target):return
+            raise ValueError('Retained artifact hash differs; preserve and inspect it')
+        partial=target.with_suffix(target.suffix+'.part')
+        if partial.exists():
+            if partial.is_symlink():raise ValueError('Symlink transfer rejected')
+            if verified(partial):partial.replace(target);return
+            partial.rename(partial.with_name(partial.name+'.retained-'+str(uuid.uuid4())))
         target.parent.mkdir(parents=True,exist_ok=True)
         temporary=target.with_suffix(target.suffix+'.part')
         settings=connection.settings()
@@ -282,6 +386,7 @@ class ConsoleJobs:
         connection=Connections(self.workspace.root,lambda:environment)
         connection.settings=lambda:settings
         try:
+            self.current.record=record
             record.update(status='RUNNING',started_at=utc_now());self.stage(record,'Checking connections')
             action=body['action']
             if action=='test-connections':
@@ -305,11 +410,21 @@ class ConsoleJobs:
                     raise ValueError('This migration belongs to another saved environment')
                 q=connection.literal
                 connection.powershell('if((Get-VM -Name '+q(state.source['vm_name'])+').Id.ToString() -ne '+q(state.source['vm_id'])+'){throw "Source identity changed"}')
-                if action=='preflight':
+                lifecycle=Lifecycle(self,connection,record,state_path)
+                if action in LIFECYCLE_ACTIONS:
+                    result=lifecycle.execute(action,body)
+                elif action=='inspect-recovery':
+                    result=self.inspect_recovery(connection,body,lifecycle)
+                elif action=='preflight':
                     inventory=connection.discover();atomic_json(self.workspace.inventory_file,inventory)
                     result=self.workspace.preflight(migration);result['note']='Live SSH discovery completed; guest preparation and application checks remain explicit gates.'
+                    ready=all(c['passed'] for c in result['checks'] if c['name']!='Baseline')
+                    lifecycle.checkpoint('preflight',{'passed':ready})
                 elif action=='baseline':
-                    if state.phase!='DISCOVERED':raise ValueError('Baseline capture requires DISCOVERED state')
+                    completed=next((e for e in state.history if e['event']=='console_baseline_captured' and e.get('details',{}).get('job_id')==record['id']),None)
+                    if state.phase!='DISCOVERED' and not completed:raise ValueError('Baseline capture requires DISCOVERED state')
+                    proof=state.cutover.get('checkpoints',{}).get('preflight',{})
+                    if not proof.get('passed'):raise ValueError('Pass live preflight before capturing a baseline')
                     root=settings['source_exports']+'\\'+migration
                     script='& '+q(settings['source_tools']+'\\hyperv\\scripts\\console-baseline.ps1')+' -VMName '+q(state.source['vm_name'])+' -VMId '+q(state.source['vm_id'])+' -MigrationId '+q(migration)+' -ExportRoot '+q(settings['source_exports'])+' -Helper '+q(settings['native_helper'])+' -Consistency '+q(body.get('consistency','ApplicationConsistent'))
                     self.stage(record,'Exporting and flattening frozen source baseline')
@@ -321,45 +436,93 @@ class ConsoleJobs:
                     self.transfer(connection,flat['path'],case/'seed/baseline.vhdx',flat,migration+'-baseline.vhdx')
                     imported=MigrationState.from_hyperv_baseline(baseline)
                     imported.source.update(guest_profile=state.source.get('guest_profile'),console_environment=environment)
+                    imported.destination['name']=state.destination.get('name')
+                    imported.cutover['checkpoints']=state.cutover.get('checkpoints',{})
                     imported.history=state.history+imported.history
-                    imported.record_event('console_baseline_captured',sha256=flat['sha256'])
+                    imported.record_event('console_baseline_captured',sha256=flat['sha256'],job_id=record['id'])
                     imported.save(state_path);result={'sha256':flat['sha256'],'bytes':flat['length']}
                 elif action=='seed':
                     profile=state.source.get('guest_profile')
                     if profile not in PROFILES:raise ValueError('Select a supported guest profile')
                     checks=set(body.get('checks',[]))
                     if checks!=set(PROFILES[profile].checks):raise ValueError('Explicitly confirm every required guest preparation check')
+                    # Current maintained importer uses raw disks and requires
+                    # pristine snapshots. Reject NFS/directory raw before VM
+                    # allocation rather than discovering this after import.
+                    storage=json.loads(connection.pve(['pvesh','get','/storage/'+environment['storage'],'--output-format','json']))
+                    if storage.get('type') not in {'rbd','zfspool','lvmthin'}:
+                        raise ValueError('This raw-disk workflow requires snapshot-capable RBD, ZFS or LVM-thin storage; NFS/directory qcow2 support is not implemented')
                     self.stage(record,'Importing and verifying destination disk')
                     args=['seed','--state',state_path,'--storage',environment['storage'],'--test-vnet',environment['test_vnet'],
                           '--production-vnet',environment['production_vnet'],'--export-root',case/'seed','--staging-root',settings['staging_root'],
-                          '--guest-profile',profile,'--keep-failed-vm',*self.remote_flags(connection)]
+                          '--guest-profile',profile,'--destination-name',state.destination.get('name') or (state.source['vm_name']+'-DEST'),
+                          '--keep-failed-vm',*self.remote_flags(connection)]
                     for check in sorted(checks):args+=['--confirm-guest-check',check]
                     result={'output':self.cli(*args)}
-                elif action=='sync':
-                    if state.phase not in {'TESTED','SYNCING'}:raise ValueError('Sync requires a tested destination')
-                    sequence=int(state.sync['sequence'])+1;root=settings['source_exports']+'\\'+migration+'\\cycle'+str(sequence)
-                    script='& '+q(settings['source_tools']+'\\hyperv\\scripts\\native-sync.ps1')+' -VMName '+q(state.source['vm_name'])+' -MigrationId '+q(migration)+' -BaseReferencePointInstanceID '+q(state.sync['authoritative_reference_point'])+' -DiskId disk0 -Sequence '+str(sequence)+' -OutputDirectory '+q(root)+' -RctExecutable '+q(settings['native_helper'])
-                    self.stage(record,'Capturing frozen native RCT delta');self.source_task(connection,record,script,settings['source_exports']+'\\jobs')
-                    metadata=self.read_source(connection,root+'\\delta.json');receipt=self.read_source(connection,root+'\\reference.json')
-                    folder=case/('cycle'+str(sequence));folder.mkdir()
-                    self.stage(record,'Transferring and validating delta bundle')
-                    for filename in ['delta.json','reference.json','delta.bin']:
-                        info=json.loads(connection.powershell('[Console]::Write((@{sha256=(Get-FileHash -LiteralPath '+q(root+'\\'+filename)+' -Algorithm SHA256).Hash.ToLowerInvariant();length=(Get-Item -LiteralPath '+q(root+'\\'+filename)+').Length}|ConvertTo-Json -Compress))'))
-                        self.transfer(connection,root+'\\'+filename,folder/filename,info,migration+'-cycle'+str(sequence)+'-'+filename)
-                    self.cli('ingest-sync','--state',state_path,'--input',folder/'delta.json')
-                    self.stage(record,'Restoring pristine disk, applying ranges and verifying full disk')
-                    self.cli('apply-proxmox-delta','--state',state_path,'--disk-index','0','--metadata',folder/'delta.json',
-                             '--payload',folder/'delta.bin','--reference-receipt',folder/'reference.json',*self.remote_flags(connection))
-                    self.cli('register-sync','--state',state_path,'--sequence',sequence,'--reference-point',receipt['instance_id'],'--verified','--bundle',folder)
-                    result={'sequence':sequence,'reference_point':receipt['instance_id'],'full_sha256':receipt['full_sha256'],'bytes':metadata['payload_size']}
+                elif action in {'sync','final-sync'}:
+                    result=self.synchronize(connection,record,state_path,case,action=='final-sync')
                 elif action=='mark-tested':
+                    lifecycle.require_guest()
                     if set(body.get('checks',[]))!={'guest-boot','application'}:raise ValueError('Confirm actual boot and application verification')
                     result={'output':self.cli('mark-tested','--state',state_path,'--guest-boot-verified','--application-verified')}
                 else:
+                    if action in {'test-start','test-stop'} and state.phase not in {'SEEDED','TESTED','SYNCING','CUTOVER_READY'}:
+                        raise ValueError('Isolated test controls are unavailable during cutover or rollback')
+                    lifecycle.destination()
                     self.stage(record,'Running '+action);result={'output':self.cli(action,'--state',state_path,*self.remote_flags(connection))}
-            record.update(status='SUCCEEDED',result=result)
+            record.update(status='SUCCEEDED',result=result,recovery_required=False)
         except Exception as error:
-            record.update(status='FAILED',error=str(error)[-3000:])
+            record.update(status='FAILED',error=str(error)[-3000:],
+                          recovery_required=bool(record.get('source_task') or record.get('effects') or record.get('cli_steps')))
         finally:
             record['finished_at']=utc_now();self.stage(record,record['status'].title())
+            self.current.record=None
             with self.mutex:self.active.discard(key)
+
+    def inspect_recovery(self, connection, body, lifecycle):
+        identifier=str(uuid.UUID(body['recovery_job']))
+        path=self.directory/(identifier+'.json');old=json.loads(path.read_text())
+        if old['migration_id']!=body['migration_id'] or old['status'] not in {'FAILED','INTERRUPTED'}:
+            raise ValueError('Select a stopped failed/interrupted job for this migration')
+        source=lifecycle.source();state=lifecycle.state()
+        destination=lifecycle.destination() if state.destination.get('proxmox_vmid') else None
+        task=old.get('source_task');receipt=self.read_source(connection,task['receipt']) if task else None
+        old['recovery_inspected_at']=utc_now();atomic_json(path,old)
+        return {'source':source,'destination':destination,'source_receipt':receipt,
+                'checkpoints':self.public_job(old)['checkpoints'],
+                'note':'Resume reuses the original task, frozen artifacts and completed CLI receipts. Ambiguous or failed disk writes stay blocked; no automatic replay.'}
+
+    def synchronize(self, connection, record, state_path, case, final=False):
+        state=MigrationState.load(state_path);lifecycle=Lifecycle(self,connection,record,state_path)
+        if final:
+            if state.phase!='CUTOVER_IN_PROGRESS' or not state.cutover.get('source_stopped_at_utc') or state.cutover.get('destination_writes_possible'):
+                raise ValueError('Final sync requires confirmed source shutdown before any destination activation')
+            lifecycle.check_pair('Off','stopped',state.destination['test_vnet'])
+        else:
+            if state.phase not in {'TESTED','SYNCING'}:raise ValueError('Sync requires a tested destination')
+            lifecycle.check_pair(destination_state='stopped',bridge=state.destination['test_vnet'])
+        capture=record.get('sync_input')
+        if not capture:
+            capture={'sequence':int(state.sync['sequence'])+1,'base':state.sync['authoritative_reference_point']}
+            record['sync_input']=capture;self.stage(record,'Preparing synchronization checkpoint')
+        sequence=capture['sequence'];settings=connection.settings();q=connection.literal
+        root=settings['source_exports']+'\\'+state.migration_id+'\\cycle'+str(sequence)
+        script='& '+q(settings['source_tools']+'\\hyperv\\scripts\\native-sync.ps1')+' -VMName '+q(state.source['vm_name'])+' -MigrationId '+q(state.migration_id)+' -BaseReferencePointInstanceID '+q(capture['base'])+' -DiskId disk0 -Sequence '+str(sequence)+' -OutputDirectory '+q(root)+' -RctExecutable '+q(settings['native_helper'])
+        self.stage(record,'Capturing frozen native RCT delta');self.source_task(connection,record,script,settings['source_exports']+'\\jobs')
+        metadata=self.read_source(connection,root+'\\delta.json');receipt=self.read_source(connection,root+'\\reference.json')
+        folder=case/('cycle'+str(sequence));folder.mkdir(exist_ok=True)
+        self.stage(record,'Transferring and verifying frozen delta')
+        for filename in ['delta.json','reference.json','delta.bin']:
+            info=json.loads(connection.powershell('[Console]::Write((@{sha256=(Get-FileHash -LiteralPath '+q(root+'\\'+filename)+' -Algorithm SHA256).Hash.ToLowerInvariant();length=(Get-Item -LiteralPath '+q(root+'\\'+filename)+').Length}|ConvertTo-Json -Compress))'))
+            self.transfer(connection,root+'\\'+filename,folder/filename,info,state.migration_id+'-cycle'+str(sequence)+'-'+filename)
+        if final:lifecycle.check_pair('Off','stopped',state.destination['test_vnet'])
+        self.cli('ingest-sync','--state',state_path,'--input',folder/'delta.json')
+        self.stage(record,'Applying ranges and verifying the entire destination disk')
+        self.cli('apply-proxmox-delta','--state',state_path,'--disk-index','0','--metadata',folder/'delta.json',
+                 '--payload',folder/'delta.bin','--reference-receipt',folder/'reference.json',*self.remote_flags(connection))
+        self.cli('register-sync','--state',state_path,'--sequence',sequence,'--reference-point',receipt['instance_id'],'--verified','--bundle',folder)
+        if final:
+            lifecycle.check_pair('Off','stopped',state.destination['test_vnet'])
+            self.cli('mark-final-sync','--state',state_path,'--verified')
+            lifecycle.checkpoint('final-sync-verified',{'full_sha256':receipt['full_sha256'],'sequence':sequence})
+        return {'sequence':sequence,'reference_point':receipt['instance_id'],'full_sha256':receipt['full_sha256'],'bytes':metadata['payload_size']}

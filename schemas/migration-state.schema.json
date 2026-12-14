@@ -27,6 +27,7 @@
       "type": "object",
       "required": ["proxmox_node", "proxmox_vmid", "production_vnet", "test_vnet", "tested", "powered_on", "disk_map"],
       "properties": {
+        "name": {"type": ["string", "null"]},
         "proxmox_node": {"type": ["string", "null"]},
         "proxmox_vmid": {"type": ["integer", "null"]},
         "production_vnet": {"type": ["string", "null"]},

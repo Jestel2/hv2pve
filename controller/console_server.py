@@ -11,6 +11,7 @@ import argparse
 from functools import partial
 from http.server import ThreadingHTTPServer
 import json
+import re
 from pathlib import Path
 import signal
 import threading
@@ -50,6 +51,8 @@ class ConsoleHandler(Handler):
                 return self.json_response({**self.workspace.overview(),'execution_enabled':True,
                                           'connections':self.jobs.connections.public(),'jobs':self.jobs.list(),'console':True})
             if path=='/api/jobs':return self.json_response(self.jobs.list())
+            report=re.fullmatch(r'/api/migrations/([a-f0-9-]+)/report',path)
+            if report:return self.json_response(self.workspace.report(report.group(1)))
             return super().do_GET()
         except (ValueError,OSError) as error:return self.json_response({'error':str(error)},400)
 

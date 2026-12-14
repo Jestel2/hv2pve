@@ -133,7 +133,7 @@
       {/if}
       {:else}<section class="setup-empty"><div class="eyebrow">ENVIRONMENT SETUP</div><h2>Bring your own environment</h2><p>{loadError || "Loading environment receipt…"}</p><p>Configure source hosts, Proxmox storage and isolated networks in the appliance configuration. This read-only interface displays saved evidence; execution is not connected yet.</p><a class="secondary" href="?demo=1">Explore verified lab demo →</a></section><GuestSupport />{/if}
       {/if}
-      <footer class="page-footer"><span>HV2PVE <span class="note-divider">/</span> Migration workspace</span><span>{workspace ? (workspace.console ? "Authenticated jobs · No production cutover" : "Controller records · Execution unavailable") : "Read-only · No production cutover"}</span></footer>
+      <footer class="page-footer"><span>HV2PVE <span class="note-divider">/</span> Migration workspace</span><span>{workspace ? (workspace.console ? "Authenticated jobs · Explicit migration checkpoints" : "Controller records · Execution unavailable") : "Read-only · No production cutover"}</span></footer>
     </main>
   </div>
 </div>

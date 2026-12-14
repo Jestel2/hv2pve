@@ -149,16 +149,32 @@ class Connections:
             return self.checked([*self.ssh_base('hyperv'), ' '.join(argv)], timeout)
         if not config['parent_vmid']:
             raise ValueError('Select the Proxmox VM hosting nested Hyper-V')
-        result = json.loads(self.pve(['qm', 'guest', 'exec', config['parent_vmid'], '--', *argv]))
-        deadline = time.monotonic()+timeout
-        while not result.get('exited') and result.get('pid'):
-            if time.monotonic() > deadline:
-                raise TimeoutError('Source command still pending; inspect the retained guest process')
+        return self.guest_powershell(int(config['parent_vmid']), script, timeout)
+
+    def guest_powershell(self, vmid, script, timeout=120):
+        """Correlate guest-agent results without replaying commands on PID reuse.
+
+        Windows can return an older retained exec result for a reused PID. A
+        unique output marker identifies this invocation; reads may repeat, the
+        submitted command must never repeat. Scriptblock keeps param() first.
+        """
+        import uuid
+        nonce = 'HV2PVE-' + str(uuid.uuid4())
+        wrapped = "$ProgressPreference='SilentlyContinue';$ErrorActionPreference='Stop';[Console]::WriteLine('" + nonce + "');& {\n" + script + "\n}"
+        argv = ['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+                base64.b64encode(wrapped.encode('utf-16le')).decode()]
+        submitted = json.loads(self.pve(['qm', 'guest', 'exec', str(vmid), '--synchronous', '0', '--', *argv]))
+        pid = submitted['pid']
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            result = json.loads(self.pve(['qm', 'guest', 'exec-status', str(vmid), str(pid)]))
+            output = result.get('out-data', '')
+            if result.get('exited') and nonce in output:
+                if result.get('exitcode') != 0 or result.get('out-truncated'):
+                    raise RuntimeError(result.get('err-data', 'Incomplete guest output')[-2000:])
+                return output.split(nonce, 1)[1].lstrip('\r\n')
             time.sleep(1)
-            result = json.loads(self.pve(['qm', 'guest', 'exec-status', config['parent_vmid'], result['pid']]))
-        if result.get('exitcode') != 0 or result.get('out-truncated'):
-            raise RuntimeError(result.get('err-data', 'Incomplete source output')[-2000:])
-        return result.get('out-data', '')
+        raise TimeoutError('Guest command is still pending; inspect retained process ' + str(pid))
 
     def discover(self):
         script = (Path(__file__).resolve().parents[1]/'hyperv/scripts/export-inventory.ps1').read_text()

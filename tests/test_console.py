@@ -117,10 +117,15 @@ class ConsoleTests(unittest.TestCase):
                 with urllib.request.urlopen(req) as response:return response.status,json.load(response),response.headers
             except urllib.error.HTTPError as response:return response.code,json.load(response),response.headers
         self.assertEqual(request('/api/workspace')[0],401)
+        report_path='/api/migrations/'+str(uuid.uuid4())+'/report'
+        self.assertEqual(request(report_path)[0],401)
         self.assertEqual(request('/api/login',{'username':'operator','password':'fixture-password-123'},request_origin='http://wrong')[0],403)
         status,_,headers=request('/api/login',{'username':'operator','password':'fixture-password-123'})
         self.assertEqual(status,200);cookie=headers['Set-Cookie'].split(';')[0]
         self.assertIn('HttpOnly',headers['Set-Cookie']);self.assertIn('SameSite=Strict',headers['Set-Cookie'])
+        with patch.object(workspace,'report',return_value={'report_version':1}) as report:
+            self.assertEqual(request(report_path,cookie=cookie)[:2],(200,{'report_version':1}))
+            report.assert_called_once_with(report_path.split('/')[3])
         self.assertEqual(request('/api/environment',{'name':'Fresh','proxmox_host':'target'},cookie)[0],200)
         payload={'action':'test-connections','request_id':str(uuid.uuid4())}
         status,job,_=request('/api/jobs',payload,cookie);self.assertEqual(status,202)
