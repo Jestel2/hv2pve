@@ -153,6 +153,29 @@ try {
   for(const checkbox of await page.getByRole('group',{name:'Isolated validation checkpoint'}).getByRole('checkbox').all())await checkbox.check();
   assert.equal(await page.getByRole('button',{name:'Record isolated validation'}).isDisabled(),true);
   await page.getByText('Stop the isolated test after checking the guest, then record validation.',{exact:true}).waitFor();
+  // Check the usable label geometry: document overflow alone misses a full-row
+  // checkbox squeezing its text into a tiny column inside the checkpoint.
+  for(const viewport of [{width:1440,height:1100},{width:390,height:844}]){
+    await page.setViewportSize(viewport);
+    const checkpoint=page.getByRole('group',{name:'Isolated validation checkpoint'});
+    await checkpoint.scrollIntoViewIfNeeded();
+    await page.screenshot({path:`../artifacts/ui/checkpoint-${viewport.width}.png`,fullPage:true});
+    for(const label of await checkpoint.locator('label').all()){
+      const bounds=await label.evaluate(element=>{
+        const box=element.getBoundingClientRect();
+        const input=element.querySelector('input').getBoundingClientRect();
+        const text=[...element.childNodes].find(node=>node.nodeType===Node.TEXT_NODE&&node.textContent.trim());
+        const range=document.createRange();range.selectNodeContents(text);
+        const words=range.getBoundingClientRect();
+        return {box:{left:box.left,right:box.right},input:{left:input.left,right:input.right,width:input.width},words:{left:words.left,right:words.right,width:words.width}};
+      });
+      assert.ok(bounds.input.width<=24,`Checkbox consumed the label row: ${JSON.stringify(bounds)}`);
+      assert.ok(bounds.words.left>=bounds.input.right+4,'Checkpoint text must sit beside its checkbox');
+      assert.ok(bounds.words.right<=bounds.box.right+1,'Checkpoint text must stay inside its row');
+      assert.ok(bounds.words.width>150,'Checkpoint text needs readable line lengths');
+    }
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  }
   await page.getByRole('button',{name:'Stop isolated test',exact:true}).click();
   await page.getByRole('button',{name:'Record isolated validation'}).click();
   await page.getByRole('button',{name:'Capture and apply sync'}).waitFor();
