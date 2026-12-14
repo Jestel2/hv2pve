@@ -14,7 +14,7 @@
 
 {#if state}
   <div class="action-receipt" class:receipt-error={failed} role={failed?'alert':'status'} aria-live={failed?'assertive':'polite'} aria-atomic="true">
-    <strong>{label} · {state==='sending'?'Sending request…':state==='rejected'?'Not accepted':state==='uncertain'?'Not confirmed':state==='QUEUED'?'Queued':state==='RUNNING'?'Running':state==='SUCCEEDED'?'Completed':state==='INTERRUPTED'?'Interrupted':'Failed'}</strong>
+    <strong>{label} · {state==='sending'?'Sending request…':state==='rejected'?'Not accepted':state==='uncertain'?'Not confirmed':state==='QUEUED'?'Queued':state==='RUNNING'?'Running':state==='SUCCEEDED'?'Completed':state==='WAITING'?'Waiting for verification':state==='INTERRUPTED'?'Interrupted':'Failed'}</strong>
     {#if state==='sending'}<p>Your click registered. Waiting for the server to acknowledge it.</p>
     {:else if state==='rejected'}<p>{submission?.message}</p>
     {:else if state==='uncertain'}<p>The response was lost or timed out. The operation may have been accepted. Check this same request before taking another action.</p><button class="secondary" {disabled} onclick={retry}>Check submission</button>

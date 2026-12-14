@@ -65,6 +65,7 @@ try {
     data.jobs.unshift(job);return route.fulfill({status:202,json:job});
   });
   await page.goto(origin);await page.locator('.queue-row').first().click();
+  await page.getByRole('button',{name:'Advanced stage controls',exact:true}).click();
   await page.getByRole('list',{name:'Migration phases'}).waitFor();
   await page.getByText('Prepare cutover',{exact:true}).click();
   assert.equal(await page.getByRole('button',{name:'Authorize staged cutover'}).isDisabled(),true);

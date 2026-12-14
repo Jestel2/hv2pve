@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { Migration, WorkspaceData, Submission } from './workspace-types';
   import ActionReceipt from './ActionReceipt.svelte';
+  import GuidedMigration from './GuidedMigration.svelte';
   import profiles from './guest-profiles.json';
   let { migration, data, run, submit, submission, submitting=false, requestBusy=false, connectionError='', sessionExpired=false, refresh, retrySubmission }: {
     migration: Migration; data: WorkspaceData;
@@ -11,6 +12,8 @@
     run: (operation: () => Promise<void>) => Promise<void>;
     submit: (action: string, migration?: string, extra?: object) => Promise<any>;
   } = $props();
+  let advanced = $state(false);
+  let guidedAvailable = $derived(['DISCOVERED','BASELINE_READY','SEEDED','TESTED','SYNCING'].includes(migration.phase));
   let consistency = $state('ApplicationConsistent');
   let selectedProfile = $state('');
   let preparation = $state<string[]>([]);
@@ -27,9 +30,11 @@
   let w = $derived(migration.workflow);
   let windows = $derived((migration.guest_profile || '').startsWith('windows'));
   let jobs = $derived((data.jobs || []).filter(j => j.migration_id === migration.id));
+  let guided = $derived(jobs.find(j=>j.guided));
   let activeJob = $derived(jobs.find(j => ['QUEUED', 'RUNNING'].includes(j.status)));
   let globallyBusy = $derived(requestBusy || submitting || Boolean(connectionError) || sessionExpired || submission?.state==='uncertain' || (data.jobs || []).some(j => ['QUEUED', 'RUNNING'].includes(j.status)));
   let recovery = $derived(jobs.find(j => ['FAILED', 'INTERRUPTED'].includes(j.status) && j.recovery_required));
+  let receiptJobs = $derived(guided ? jobs.filter(j=>j.id===guided.id) : advanced || recovery || !guidedAvailable ? jobs : []);
   let blocked = $derived(Boolean(recovery));
   let rejectedBaseline = $derived(jobs.some(j => j.recovery_resolved?.kind === 'baseline-consistency-rejected'));
   let rejection = $derived(recovery?.recovery_resolution?.kind === 'baseline-consistency-rejected');
@@ -39,7 +44,7 @@
   let guestPassed = $derived(!windows || (guest?.passed && guest.sequence === w?.sequence));
   let elapsed = $derived(activeJob ? Math.max(0, Math.floor((now - Date.parse(activeJob.started_at || activeJob.created_at)) / 1000)) : 0);
   let title = $derived(activeJob?.stage || (recovery ? (rejection ? 'Choose how to recover this capture' : recovery.source_terminal_failure ? 'Capture failed' : 'Inspect before continuing') : w?.title || 'Migration operations'));
-  let status = $derived(submission?.state==='sending' ? 'Sending request' : connectionError || sessionExpired ? 'Status unavailable' : submission?.state==='uncertain' ? 'Check submission' : activeJob ? (activeJob.status==='QUEUED'?'Queued':'Running') : recovery ? 'Blocked' : ['CLOSED', 'ROLLED_BACK', 'CUTOVER_COMPLETE'].includes(migration.phase) ? 'Complete' : 'Waiting for your action');
+  let status = $derived(submission?.state==='sending' ? 'Sending request' : connectionError || sessionExpired ? 'Status unavailable' : submission?.state==='uncertain' ? 'Check submission' : guided?.status==='WAITING' ? 'Waiting for your verification' : activeJob ? (activeJob.status==='QUEUED'?'Queued':'Running') : recovery ? 'Blocked' : ['CLOSED', 'ROLLED_BACK', 'CUTOVER_COMPLETE'].includes(migration.phase) ? 'Complete' : 'Waiting for your action');
   let preflight = $derived(jobs.find(j => j.action === 'preflight' && j.status === 'SUCCEEDED')?.result);
   const cutoverChecks = [
     ['source-normal', 'The source has completed setup and ordinary sign-in.'],
@@ -82,10 +87,12 @@
   {/if}
   <section class="current-operation" aria-label="Current migration phase" aria-busy={submission?.state==='sending'}>
     <div class="operation-heading"><div><div class="eyebrow">{w?.scope === 'production' ? 'PRODUCTION MIGRATION' : 'STAGED MIGRATION'}</div><h3>{title}</h3></div><span class="flow-status" class:running={Boolean(activeJob)} class:blocked class:complete={status === 'Complete'}>{status}</span></div>
-    <ActionReceipt {submission} {jobs} disabled={requestBusy||submitting||sessionExpired} retry={() => run(() => retrySubmission(migration.id))}/>
+    <ActionReceipt {submission} jobs={receiptJobs} disabled={requestBusy||submitting||sessionExpired} retry={() => run(() => retrySubmission(migration.id))}/>
     {#if connectionError || sessionExpired}<div class="action-receipt receipt-error" role="alert"><strong>{sessionExpired?'Sign in required':'Status updates unavailable'}</strong><p>{sessionExpired?'Your session expired. Sign in again to see current progress.':connectionError}</p>{#if sessionExpired}<a class="secondary" href="/">Sign in again</a>{:else}<button class="secondary" disabled={requestBusy||submitting} onclick={() => run(refresh)}>Refresh status</button>{/if}</div>{/if}
     {#if w}<div class="operation-facts"><span>Source <strong>{w.source_state}</strong></span><span>Destination <strong>{migration.destination_vmid ? `VM ${migration.destination_vmid} · ${w.destination_powered_on ? 'running' : 'stopped'}` : 'Not created'}</strong></span><span>Verified sync <strong>{w.sequence}</strong></span></div><p class="flow-caption">Recorded controller state · {date(migration.updated_at)}</p>{/if}
-    {#if activeJob}
+    {#if !recovery && (guided || (!advanced && guidedAvailable))}
+      <GuidedMigration {migration} job={guided} disabled={disabled} {act}/>
+    {:else if activeJob}
       <div class="running-operation" role="status" aria-live="polite"><progress aria-label="Migration operation running"></progress><p>{Math.floor(elapsed / 60)}m {elapsed % 60}s elapsed · Checkpoints are saved as operations finish.</p></div><p>You can leave this page and return. The server owns the job.</p>
     {:else if recovery}
       {#if rejection}<p>The provider could not produce the requested application-consistent baseline. Its rejected reference point is removed; the exported files and failure record are retained.</p><p>Acknowledge this failed attempt, then explicitly choose consistency for a new capture.</p>{:else}<p class="workspace-error">{recovery.error}</p><p>{recovery.source_terminal_failure ? 'This source task finished unsuccessfully. It cannot be resumed. Inspect it to check whether the failure can be safely acknowledged.' : 'Inspect the live state before resuming the same recorded job. Uncertain disk writes stay blocked and are never blindly repeated.'}</p>{/if}
@@ -115,6 +122,7 @@
     {:else if ['CUTOVER_COMPLETE', 'ROLLED_BACK'].includes(migration.phase)}
       <p>{migration.phase === 'ROLLED_BACK' ? 'The original source is restored and verified. Destination writes and recovery snapshots remain retained.' : 'The destination is verified and the source remains off. Keep recovery material until your retention requirements are met.'}</p><label class="confirm-name">Confirm source name<input aria-label="Confirm closure source" bind:value={confirm} placeholder={migration.name} autocomplete="off"/></label><button class="primary" disabled={disabled || !named} onclick={() => confirmed('close-migration')}>Close migration record</button><p class="flow-caption">Closing retains both VMs, disks, snapshots and evidence.</p>
     {:else if migration.phase === 'CLOSED'}<p>This migration is closed. Its verified outcome and checkpoints remain available below.</p><a class="primary report-download" href={`/api/migrations/${migration.id}/report`} download={`hv2pve-${migration.id}-report.json`}>Download migration report</a>{/if}
+    {#if !guided && guidedAvailable && !recovery}<button class="text-button advanced-toggle" disabled={globallyBusy} onclick={()=>advanced=!advanced}>{advanced?'Return to guided migration':'Advanced stage controls'}</button>{/if}
   </section>
   {#if !migration.guest_profile && ['DISCOVERED', 'BASELINE_READY'].includes(migration.phase)}
     <details class="flow-details" open={migration.phase === 'BASELINE_READY'}><summary>Guest operating system · Selection required</summary><p>Choose the guest profile to load its preparation checks before creating the destination.</p><label>Guest operating system<select aria-label="Migration guest profile" bind:value={selectedProfile}><option value="">Choose guest operating system</option>{#each profiles as profile}<option value={profile.id}>{profile.name}</option>{/each}</select></label><button class="secondary" disabled={disabled || !selectedProfile} onclick={() => act('select-guest-profile', {guest_profile:selectedProfile})}>Save guest profile</button></details>
