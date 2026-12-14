@@ -19,6 +19,7 @@ from typing import Any
 
 from guests import PROFILES, guest_plan
 from state import MigrationState, utc_now
+from lifecycle import workflow_view
 
 FIELDS = {"name", "description", "hyperv_host", "proxmox_host", "proxmox_node",
           "storage", "test_vnet", "production_vnet"}
@@ -101,12 +102,13 @@ class Workspace:
     @staticmethod
     def public_state(state: MigrationState) -> dict[str, Any]:
         # Deliberately exclude raw history details, paths and any future secrets.
-        return {"id": state.migration_id, "phase": state.phase,
+        return {"id": state.migration_id, "phase": state.phase, "workflow": workflow_view(state),
                 "source_id": state.source.get("vm_id"), "name": state.source.get("vm_name"),
                 "host": state.source.get("computer_name"), "guest_profile": state.source.get("guest_profile"),
                 "generation": state.source.get("generation"), "processor_count": state.source.get("processor_count"),
                 "memory_startup_bytes": state.source.get("memory_startup_bytes"),
                 "disk_count": len(state.source.get("disks") or []),
+                "destination_name": state.destination.get("name") or state.source.get("vm_name"),
                 "destination_vmid": state.destination.get("proxmox_vmid"),
                 "destination_node": state.destination.get("proxmox_node"),
                 "updated_at": state.updated_at_utc,
@@ -116,11 +118,34 @@ class Workspace:
 
     def overview(self) -> dict[str, Any]:
         return {"environment": self.environment(), "inventory": self.inventory(),
-                "migrations": [self.public_state(s) for s in self.all_states()],
+                "migrations": [self.with_rehearsal(s) for s in self.all_states()],
                 "execution_enabled": False, "read_at": utc_now()}
 
+    def report(self, migration_id):
+        """Export recorded evidence without credentials or arbitrary file reads."""
+        state=self.state(migration_id)
+        return {'report_version':1, 'exported_at':utc_now(), 'migration':self.public_state(state),
+                'disk_verification':{key:{field:proof.get(field) for field in
+                    ('sequence','reference_point','metadata_sha256','full_sha256')}
+                    for key,proof in state.sync.get('disks',{}).items()},
+                'note':'Recorded proof and operator attestations. Exporting does not perform a live verification or grant production qualification.'}
+
+    def with_rehearsal(self, state):
+        value=self.public_state(state)
+        # Discovery is metadata only. Import still checks exact disk proof,
+        # retained snapshots and live closing state under operator confirmation.
+        available=False
+        for path in (self.root/'rehearsals').glob('*/normal-rehearsal-completion.json'):
+            if path.is_symlink():continue
+            try:
+                receipt=json.loads(path.read_text())
+                available |= receipt.get('migration_id')==state.migration_id and receipt.get('status')=='PASSED'
+            except (ValueError,OSError):continue
+        value['workflow']['legacy_rehearsal_available']=available and not state.cutover.get('completion')
+        return value
+
     def create(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if set(payload) - {"source_id", "guest_profile"}:
+        if set(payload) - {"source_id", "guest_profile", "destination_name"}:
             raise ValueError("Unexpected migration fields")
         profile = payload.get("guest_profile") or None
         if profile is not None and profile not in PROFILES:
@@ -131,10 +156,17 @@ class Workspace:
             if len(candidates) != 1:
                 raise ValueError("Select exactly one observed source VM")
             source = candidates[0]
+            default_name = str(source.get("name") or f"hv2pve-{str(source['id'])[:8]}") + "-DEST"
+            destination_name = str(payload.get("destination_name") or default_name).strip()
+            if len(destination_name) > 100 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", destination_name):
+                raise ValueError("Destination name must be 1-100 letters, digits, dots, underscores or hyphens and start with a letter or digit")
+            if any(vm.get("name") == destination_name for vm in inventory["destinations"]):
+                raise Conflict(f"Destination name {destination_name!r} already exists")
             for existing in self.all_states():
                 if existing.source.get("vm_id") == source["id"] and existing.source.get("computer_name") == source["host"] and existing.phase != "CLOSED":
                     raise Conflict("A migration already exists for this source VM")
             state = MigrationState(str(uuid.uuid4()))
+            state.destination["name"] = destination_name
             state.source = {"vm_id": source["id"], "vm_name": source["name"], "computer_name": source["host"],
                             "generation": source.get("generation"), "processor_count": source.get("processor_count"),
                             "memory_startup_bytes": source.get("memory_startup_bytes"), "disks": source.get("disks", []),
@@ -163,7 +195,16 @@ class Workspace:
             fresh = False
         check("Inventory freshness", fresh, "Observation must be no more than five minutes old; refresh the collector before execution")
         check("Disk inventory", bool(state.source.get("disks")), "At least one source disk is required")
-        check("Destination name", not any(vm.get("name") == state.source.get("vm_name") for vm in inventory["destinations"]), "Avoid an existing destination VM name")
+        destination_name = state.destination.get("name") or (str(state.source.get("vm_name") or "") + "-DEST")
+        same_name = [vm for vm in inventory["destinations"] if vm.get("name") == destination_name]
+        allocated_vmid = state.destination.get("proxmox_vmid")
+        if allocated_vmid is None:
+            destination_name_ok = not same_name
+            destination_name_detail = f"Destination name {destination_name!r} must be unique in the observed Proxmox inventory"
+        else:
+            destination_name_ok = any(int(vm.get("vmid", -1)) == int(allocated_vmid) for vm in same_name)
+            destination_name_detail = f"Allocated destination VM {allocated_vmid} must retain the selected name {destination_name!r}"
+        check("Destination name", destination_name_ok, destination_name_detail)
         check("Storage", environment.get("storage") in inventory.get("storages", []), "Destination storage must be observed")
         check("Baseline", bool(state.validation.get("baseline_verified")), "A verified baseline is required before seeding")
         profile = state.source.get("guest_profile")

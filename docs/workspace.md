@@ -76,20 +76,90 @@ must have the required Hyper-V permissions.
 
 ## Migration workflow
 
-Use **New migration** to select one currently observed source and its guest
-profile. Each new record starts at `DISCOVERED`; it does not inherit progress from
-an earlier manual rehearsal. Run live preflight, capture the baseline, confirm
-the guest-specific preparation checks, seed the isolated Proxmox destination,
-boot and inspect it, then run incremental syncs from the UI. Jobs are durable,
-idempotent by request ID, serialized per migration, and shown with stage and
-result. A worker restart marks unfinished jobs `INTERRUPTED`; inspect both hosts
-before submitting a retry.
+Use **New migration** to select one currently observed source, its guest profile
+and a unique destination VM name. The suggested destination name appends `-DEST`
+to the source name; edit it when an existing Proxmox VM uses that name. Select
+destination storage and test/production networks in Environment settings; those
+choices apply to the configured workspace. Each new record starts at `DISCOVERED`;
+it does not inherit progress from an earlier manual rehearsal.
 
-This console currently accepts one source disk per migration. Production
-cutover and rollback are not exposed in the UI. The current audit-mode Windows
-Server rehearsal and the Rocky/AlmaLinux results qualify specific isolated lab
-mechanics; they do not qualify normal Windows sign-in, application consistency,
-fleet scale or production cutover.
+The migration view shows eight phases: **Preflight → Baseline → Create
+destination → Isolated validation → Synchronize → Cutover → Validate
+destination → Rollback / finish**. The current operation, elapsed time, and
+recorded source/destination state stay visible. Progress is indeterminate until
+an operation finishes; there is no estimated overall percentage. Evidence,
+job output, Windows preparation, and recovery details are expandable. Unrun
+stages remain marked as such after an early rollback.
+
+1. Run live preflight and capture a frozen baseline. Confirm every guest
+   preparation check before creating the destination.
+2. Boot on the isolated test network, verify ordinary sign-in and workload/data,
+   and record isolated validation. Windows also requires a passing inspection.
+3. Stop the destination and synchronize source changes. Test the latest image
+   before confirming cutover readiness.
+4. Choose the exact cutover scope and confirm source identity, guest/workload,
+   network and recovery checks. Then separately shut down the source, capture
+   and verify the final sync, connect the destination network, and start it.
+5. Inspect the destination and attest sign-in, workload/data and network
+   identity before recording successful cutover.
+6. Either close the verified migration, or request rollback: stop the
+   destination, retain its writes in a snapshot, and restore the isolated
+   network. Restarting and verifying the original source are separate actions.
+   Destination writes are **not reverse-synchronized**.
+7. Close the record and download its JSON evidence report. Closure preserves
+   VMs, disks and snapshots; it does not perform cleanup.
+
+Cutover and rollback mutations require the exact source name. An isolated
+rehearsal additionally checks both bridges and the source switch for isolation.
+Production scope requires an explicitly qualified guest record; profile-seeded
+guests remain unqualified. An isolated success never grants production authority.
+Windows preparation can retain clone writes, restore its verified source image,
+configure fixed RAM and attach an existing VirtIO ISO. The console can inspect
+setup/OOBE/Audit state, identity continuity and PnP errors, and install a selected
+Microsoft-signed QEMU firmware-device package from the attached CD. Source
+identity comparison, ordinary sign-in and application checks remain operator
+attestations. No Sysprep or Windows identity reset is performed.
+
+## Recovery and evidence
+
+Jobs are durable, idempotent by request ID, and serialized per migration. A
+worker restart marks unfinished jobs `INTERRUPTED`. The UI blocks another
+mutation until recovery is resolved. **Inspect interrupted job** reads the live
+VMs and retained source receipt; resumption requires that inspection within five
+minutes, the exact source name, and unchanged connection/environment settings.
+It resumes the original saved request, reuses only hash-verified artifacts, and
+consumes completed CLI receipts. Source capture tasks are not recreated.
+
+Missing or failed CLI receipts, ambiguous disk writes, and interrupted snapshot
+restores stay blocked for manual investigation. The UI does not offer automatic
+repair or safe abandonment of every possible failure. A surviving independent
+CLI worker may finish and publish its receipt; recovery does not infer success
+from process submission. Transferred partial files are preserved and complete
+artifacts are reused only after matching size and SHA256 checks.
+
+A completed legacy lab rehearsal can be explicitly reconciled from its retained
+matching receipt. Import checks the current disk proof, retained snapshot and
+live closing state; it records the historical outcome without replaying VM
+operations or granting production qualification. Exported reports contain
+recorded checks and operator attestations, not a new live verification.
+
+## Validation boundary
+
+The console accepts **one source disk** and currently requires snapshot-capable
+raw storage (RBD, ZFS or LVM-thin). NFS/directory raw storage is rejected before
+allocation; a qcow2 import path is not implemented.
+
+The normal-state Windows Server 2022 isolated rehearsal completed on
+2026-12-14 with ordinary sign-in, full-disk native/final-sync verification,
+isolated cutover and rollback. It used manual preparation and the lab harness,
+not this new UI. Rocky/Alma and the earlier Windows Audit Mode results remain
+separate scoped evidence. These results do not qualify application consistency,
+Windows 11, arbitrary production roles, multi-disk or fleet migrations.
+
+The staged UI and recovery implementation are covered by backend state-machine
+and browser contract tests. They have not yet been deployed or used for a full
+UI-driven disposable-host rehearsal. Deployment and that rehearsal are separate
+operational gates.
 
 The console service drains active jobs during orderly shutdown. An upgrade or
 stop can therefore wait for a long-running capture or transfer to finish.

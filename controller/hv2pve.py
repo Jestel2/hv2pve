@@ -170,6 +170,7 @@ def cmd_seed(args: argparse.Namespace) -> int:
         guest_os=args.guest_os,
         guest_profile=args.guest_profile,
         confirmed_guest_checks=set(args.confirm_guest_check),
+        destination_name=args.destination_name,
         staging_root=getattr(args, "staging_root", "/var/lib/vz/hv2pve"),
         cleanup_on_failure=not args.keep_failed_vm,
     )
@@ -434,6 +435,10 @@ def cmd_activate_production(args: argparse.Namespace) -> int:
         raise SafetyError("final synchronization has not been verified")
     if state.sync.get("pending_reference_point") or not state.validation.get("last_sync_verified"):
         raise SafetyError("a pending or unverified sync blocks production activation")
+    if state.cutover.get("scope", "production") != "production":
+        raise SafetyError("isolated rehearsal authorization cannot activate production")
+    if state.destination.get("guest_qualification") == "unqualified":
+        raise SafetyError("guest profile is not production-qualified")
     pve = _pve(args)
     vmid = int(state.destination["proxmox_vmid"])
     pve.require_stopped(vmid)
@@ -466,7 +471,7 @@ def cmd_mark_cutover_complete(args: argparse.Namespace) -> int:
     state.validation["network_identity_verified"] = True
     state.validation["guest_boot_verified"] = True
     state.validation["application_verified"] = True
-    state.set_phase("CUTOVER_COMPLETE", reason="production destination validation passed")
+    state.set_phase("CUTOVER_COMPLETE", reason="destination validation passed for the authorized scope")
     state.record_event("cutover_complete")
     state.save(args.state)
     return 0
@@ -608,6 +613,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vmid", type=int)
     p.add_argument("--guest-os", choices=["auto", "windows", "linux", "unknown"], default="auto")
     p.add_argument("--guest-profile", choices=list(PROFILES))
+    p.add_argument("--destination-name", help="Explicit Proxmox destination VM name")
     p.add_argument("--confirm-guest-check", choices=CHECKS, action="append", default=[])
     p.add_argument("--keep-failed-vm", action="store_true")
     add_pve_args(p)

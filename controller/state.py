@@ -100,6 +100,7 @@ def _default_sync() -> dict[str, Any]:
 
 def _default_destination() -> dict[str, Any]:
     return {
+        "name": None,
         "proxmox_node": None,
         "proxmox_vmid": None,
         "production_vnet": None,

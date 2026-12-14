@@ -100,6 +100,34 @@ class GuestTests(unittest.TestCase):
                 else:
                     pve.add_tpm2.assert_not_called()
 
+    def test_seed_uses_selected_destination_name_and_refuses_collisions_before_allocation(self):
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "vm.vhdx").touch()
+            state = MigrationState("m")
+            state.source = {"vm_name": "source-vm", "generation": 2, "processor_count": 2,
+                            "memory_startup_bytes": 2 * 1024**3,
+                            "disks": [{"Path": r"D:\\vm.vhdx", "VirtualSizeBytes": 1024}]}
+            state.destination["name"] = "recorded-target"
+            state.baseline = {"export_root": td}
+            pve = MagicMock()
+            pve.next_vmid.return_value = 123
+            pve.cluster_vms.return_value = []
+            pve.import_disk.return_value = "store:disk"
+
+            result = seed_destination(state, pve=pve, storage="store", test_vnet="test",
+                                      production_vnet="prod", destination_name="selected-target")
+            self.assertEqual(result["name"], "selected-target")
+            self.assertEqual(pve.create_destination.call_args.kwargs["name"], "selected-target")
+
+            pve.reset_mock()
+            pve.next_vmid.return_value = 124
+            pve.cluster_vms.return_value = [{"vmid": 99, "name": "already-used"}]
+            with self.assertRaisesRegex(ValueError, "destination VM name"):
+                seed_destination(state, pve=pve, storage="store", test_vnet="test",
+                                 production_vnet="prod", destination_name="already-used")
+            pve.mkdir.assert_not_called()
+            pve.create_destination.assert_not_called()
+
     def test_unqualified_profile_cannot_authorize_production(self):
         state = MigrationState("m")
         state.destination["guest_qualification"] = "unqualified"
