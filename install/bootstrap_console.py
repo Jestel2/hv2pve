@@ -38,7 +38,7 @@ SITE = Path('/etc/nginx/conf.d/hv2pve-console.conf')
 BUILD_USER = 'hv2pve-build'
 NODE_VERSION = 'v24.24.0'  # LTS release verified 2026-12-14; installer records its digest.
 PACKAGES = ['ca-certificates', 'curl', 'git', 'python3', 'rsync', 'openssh-client',
-            'openssl', 'nginx', 'xz-utils', 'qemu-utils', 'qemu-guest-agent', 'dotnet-sdk-8.0']
+            'openssl', 'nginx', 'procps', 'xz-utils', 'qemu-utils', 'qemu-guest-agent', 'dotnet-sdk-8.0']
 
 
 def run(argv, **kwargs):
@@ -275,7 +275,7 @@ def main():
     if not MARKER.exists():
         write_file(MARKER,json.dumps({'endpoint':config,'status':'installing'})+'\n')
     print('[1/5] Installing Ubuntu packages',flush=True)
-    run(['apt-get','update']);run(['apt-get','install','-y',*PACKAGES],env={**os.environ,'DEBIAN_FRONTEND':'noninteractive'})
+    run(['apt-get','update']);run(['apt-get','install','-y',*PACKAGES],env={**os.environ,'DEBIAN_FRONTEND':'noninteractive','NEEDRESTART_MODE':'l'})
     # A generic Linux VM/CI runner may have no virtio guest-agent channel.
     # Do not wait for a missing device; Proxmox exposes it when enabled.
     subprocess.run(['systemctl','enable','qemu-guest-agent'],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -292,8 +292,12 @@ def main():
         with tarfile.open(archive) as bundle:bundle.extractall(source,filter='data')
         node,node_digest=install_node(build)
         installer=(source/'install/install-ui-console.sh').read_text()
+        # .NET named mutexes and NuGet scratch files must not collide with
+        # root/another user's prior SDK invocation in the shared /tmp tree.
+        scratch=source/'.build-tmp';scratch.mkdir(mode=0o700)
+        write_file(source/'global.json',json.dumps({'sdk':{'version':'8.0.100','rollForward':'latestFeature'}})+'\n')
         run(['chown','-R',BUILD_USER+':'+BUILD_USER,source])
-        build_env=['runuser','-u',BUILD_USER,'--','env','HOME=/var/cache/hv2pve-build',f'PATH={node}:/usr/bin:/bin','DOTNET_CLI_TELEMETRY_OPTOUT=1','DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1']
+        build_env=['runuser','-u',BUILD_USER,'--','env','HOME=/var/cache/hv2pve-build','DOTNET_CLI_HOME=/var/cache/hv2pve-build',f'TMPDIR={scratch}',f'PATH={node}:/usr/bin:/bin','DOTNET_CLI_TELEMETRY_OPTOUT=1','DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1']
         print('[2/5] Building the committed web UI and Windows helper',flush=True)
         run([*build_env,'npm','ci'],cwd=source/'ui')
         run([*build_env,'npm','run','check'],cwd=source/'ui');run([*build_env,'npm','run','build'],cwd=source/'ui')
