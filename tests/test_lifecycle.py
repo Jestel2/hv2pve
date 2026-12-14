@@ -208,6 +208,81 @@ class RecoveryTests(unittest.TestCase):
         self.workspace=Workspace(self.root,None);self.jobs=ConsoleJobs(self.workspace);self.addCleanup(self.jobs.close)
         self.id=str(uuid.uuid4());s=MigrationState(self.id);s.source={'vm_name':'LAB'};s.save(self.workspace.states/(self.id+'.json'))
 
+    def rejected_fixture(self):
+        state=self.workspace.state(self.id);state.phase='DISCOVERED';state.source['vm_id']=str(uuid.uuid4());state.source['disk_count']=1;state.save(self.workspace.states/(self.id+'.json'))
+        error="Recovery conversion returned an unusable point (required consistency 'ApplicationConsistent' but provider reported level 2); reference point 'Microsoft:30CCC724-3148-4D69-8DAF-0A5818B744CA' was removed."
+        identifier=str(uuid.uuid4())
+        record={'id':identifier,'request_id':str(uuid.uuid4()),'digest':'x','migration_id':self.id,'action':'baseline',
+                'status':'FAILED','created_at':'now','recovery_required':True,'error':error,
+                'request':{'action':'baseline','migration_id':self.id,'consistency':'ApplicationConsistent'},
+                'source_task':{'nonce':identifier,'task':'owned-task','receipt':'receipt.json'},
+                'settings':self.jobs.connections.settings(),'environment':self.workspace.environment()}
+        atomic_json(self.jobs.directory/(identifier+'.json'),record)
+        receipt={'nonce':identifier,'status':'FAILED','error':error}
+        connection=Mock();connection.settings.return_value=record['settings'];connection.literal=lambda value:"'"+value+"'"
+        connection.powershell.return_value=json.dumps({'task_state':'Ready','reference_present':False,'state_present':False,'flat_present':False})
+        flow=Lifecycle(self.jobs,connection,{},self.workspace.states/(self.id+'.json'))
+        flow.source=lambda:{'name':'LAB','state':'Off'}
+        return state,record,receipt,connection,flow
+
+    def test_verified_rejection_can_be_resolved_without_replay_or_erasing_failure(self):
+        state,old,receipt,connection,flow=self.rejected_fixture()
+        with patch.object(self.jobs,'read_source',return_value=receipt):
+            inspected=self.jobs.inspect_recovery(connection,{'migration_id':self.id,'recovery_job':old['id']},flow)
+            saved=json.loads((self.jobs.directory/(old['id']+'.json')).read_text())
+            self.assertEqual(inspected['resolution']['kind'],'baseline-consistency-rejected')
+            self.assertFalse(self.jobs.public_job(saved)['resumable'])
+            self.assertEqual(flow.state().source['state'],'Off')
+            self.jobs.resolve_baseline_failure(connection,{'migration_id':self.id,'recovery_job':old['id']},flow,{'id':'resolution'})
+        saved=json.loads((self.jobs.directory/(old['id']+'.json')).read_text())
+        self.assertEqual(saved['status'],'FAILED');self.assertEqual(saved['error'],old['error'])
+        self.assertEqual(saved['source_task'],old['source_task']);self.assertFalse(saved['recovery_required'])
+        self.assertFalse(flow.state().validation['baseline_verified'])
+        with patch.object(self.jobs.pool,'submit'):
+            new=self.jobs.submit({'action':'baseline','migration_id':self.id,'consistency':'CrashConsistent','request_id':str(uuid.uuid4())})
+            self.assertNotEqual(new['id'],old['id'])
+
+    def test_failed_capture_resolution_rejects_uncertain_or_accepted_work(self):
+        state,old,receipt,connection,_=self.rejected_fixture()
+        for change in [{'nonce':'wrong'},{'status':'SUCCEEDED'},{'error':receipt['error'].replace('was removed.','cleanup failed.')}]:
+            self.assertIsNone(self.jobs.rejected_baseline_proof(connection,old,state,{**receipt,**change}))
+        for proof in [{'task_state':'Running'}, {'reference_present':True}, {'state_present':True}, {'flat_present':True}]:
+            connection.powershell.return_value=json.dumps({'task_state':'Ready','reference_present':False,'state_present':False,'flat_present':False,**proof})
+            with self.assertRaisesRegex(ValueError,'manual recovery'):
+                self.jobs.rejected_baseline_proof(connection,old,state,receipt)
+        state.destination['proxmox_vmid']=116
+        self.assertIsNone(self.jobs.rejected_baseline_proof(connection,old,state,receipt))
+        state.destination['proxmox_vmid']=None;old['cli_steps']={'seed':{'status':'STARTED'}}
+        self.assertIsNone(self.jobs.rejected_baseline_proof(connection,old,state,receipt))
+
+    def test_source_terminal_failure_cannot_be_resumed_and_resolution_requires_name(self):
+        _,old,_,_,_=self.rejected_fixture();old['source_terminal_failure']=True
+        atomic_json(self.jobs.directory/(old['id']+'.json'),old)
+        request={'migration_id':self.id,'recovery_job':old['id'],'confirm':'LAB','request_id':str(uuid.uuid4())}
+        with self.assertRaisesRegex(ValueError,'cannot be resumed'):
+            self.jobs.submit({**request,'action':'resume-job'})
+        with self.assertRaisesRegex(ValueError,'exact source'):
+            self.jobs.submit({**request,'action':'resolve-baseline-failure','confirm':'WRONG'})
+
+    def test_each_baseline_attempt_has_distinct_preserved_root_and_legacy_resume_keeps_root(self):
+        settings={'source_exports':'M:\\exports'}
+        first={'id':str(uuid.uuid4())};second={'id':str(uuid.uuid4())}
+        root=self.jobs.baseline_export_root(first,settings)
+        self.assertNotEqual(root,self.jobs.baseline_export_root(second,settings))
+        self.assertEqual(root,self.jobs.baseline_export_root(first,settings))
+        legacy={'id':str(uuid.uuid4()),'source_task':{'task':'retained'}}
+        self.assertEqual(self.jobs.baseline_export_root(legacy,settings),settings['source_exports'])
+
+    def test_guest_profile_can_be_selected_only_before_destination_creation(self):
+        state,_,_,connection,_=self.rejected_fixture()
+        for phase,vmid,expected in [('BASELINE_READY',None,'SUCCEEDED'),('SEEDED',116,'FAILED')]:
+            state.phase=phase;state.destination['proxmox_vmid']=vmid;state.save(self.workspace.states/(self.id+'.json'))
+            record={'id':str(uuid.uuid4()),'action':'select-guest-profile','migration_id':self.id}
+            with patch('console_ops.Connections',return_value=connection):
+                self.jobs.run(record,{'action':'select-guest-profile','migration_id':self.id,'guest_profile':'rocky-linux'},self.jobs.connections.settings(),self.workspace.environment(),self.id)
+            self.assertEqual(record['status'],expected)
+            if expected=='SUCCEEDED':self.assertEqual(self.workspace.state(self.id).source['guest_profile'],'rocky-linux')
+
     def test_idempotency_is_not_limited_to_the_last_hundred_jobs(self):
         request_id=str(uuid.uuid4());body={'action':'preflight','migration_id':self.id}
         import hashlib
