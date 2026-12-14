@@ -23,9 +23,10 @@ class GuidedRunTests(unittest.TestCase):
         self.jobs=ConsoleJobs(self.workspace);self.addCleanup(lambda:self.jobs.close())
         self.id=str(uuid.uuid4());self.path=self.workspace.states/(self.id+'.json')
         self.state=MigrationState(self.id,phase='SEEDED')
-        self.state.source={'vm_id':str(uuid.uuid4()),'vm_name':'LAB','guest_profile':'rocky-linux'}
+        self.state.source={'vm_id':str(uuid.uuid4()),'vm_name':'LAB','guest_profile':'rocky-linux','disks':[{'VirtualSizeBytes':1024**3}]}
         self.state.destination.update(proxmox_vmid=117,powered_on=True,guest_qualification='unqualified')
         self.state.save(self.path)
+        disk=patch('capacity.appliance',return_value={'total_bytes':2**40,'free_bytes':2**40});disk.start();self.addCleanup(disk.stop)
         self.actions=[];self.failure=None
         original=self.jobs.run
         def dispatch(record,body,settings,environment,key,parent=None):
@@ -100,6 +101,20 @@ class GuidedRunTests(unittest.TestCase):
         self.assertEqual(record['guided']['steps'][record['guided']['cursor']]['gate'],'downtime')
         self.assertNotIn('authorize-cutover',self.actions);self.assertNotIn('stop-source',self.actions)
         self.proceed();self.assertIn('stop-source',self.actions)
+
+    def test_cancellation_finishes_current_stage_without_dispatching_next(self):
+        dispatch=self.jobs.run.side_effect
+        def stop_after_test(record,body,settings,environment,key,parent=None):
+            result=dispatch(record,body,settings,environment,key,parent=parent)
+            if parent and body['action']=='test-start':self.jobs.management.cancel(parent['id'])
+            return result
+        self.jobs.run.side_effect=stop_after_test
+        record=self.start()
+        self.assertEqual(record['status'],'CANCELLED')
+        self.assertEqual(self.actions,['inspect-workflow','test-start'])
+        self.assertNotIn('stop-source',self.actions)
+        self.assertTrue(self.workspace.state(self.id).destination['powered_on'])
+        self.assertFalse(self.jobs.active)
 
     def test_start_and_continue_ids_are_idempotent_across_later_gates(self):
         self.start();before=list(self.actions)

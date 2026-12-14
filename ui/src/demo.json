@@ -1,33 +1,33 @@
 {
-  "checked_at": "2026-12-12T21:42:39.990967+00:00",
+  "checked_at": "2000-01-01T00:00:00Z",
   "validation": {
     "mode": "native-rct",
     "vmid": 103,
-    "volume": "ceph-vm:vm-103-disk-1",
+    "volume": "example-storage:vm-103-disk-1",
     "captures": [
       {
         "sequence": 2,
         "ranges": 96,
         "bytes_written": 30998528,
-        "full_sha256": "4e73a878cee363393c027e4e8b74a236acef81813c77b953877131b5405918df",
+        "full_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
         "payload_sequence": 4248,
-        "reference_to": "Microsoft:E979DBAB-4495-42BB-8AD7-AD654615F724"
+        "reference_to": "example-reference-1"
       },
       {
         "sequence": 3,
         "ranges": 58,
         "bytes_written": 9633792,
-        "full_sha256": "d8fee995f04c97010c431f12bc14f4770d86072f10056e602f720f982358cfad",
+        "full_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
         "payload_sequence": 4306,
-        "reference_to": "Microsoft:0B89770B-50FB-4937-8318-CF2C37A0D8E9"
+        "reference_to": "example-reference-2"
       },
       {
         "sequence": 4,
         "ranges": 52,
         "bytes_written": 3768320,
-        "full_sha256": "a5d3cbfcf7bbb2d2fade9b8e61b817c9e8a779641fd745690287e630789a4692",
+        "full_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
         "payload_sequence": 4359,
-        "reference_to": "Microsoft:0DE86EFD-F089-4386-B752-947A5EECAB4C"
+        "reference_to": "example-reference-3"
       }
     ],
     "all_full_digests_match": true,
@@ -40,51 +40,52 @@
   "vms": [
     {
       "vmid": 100,
-      "name": "hv2pve-hv01",
-      "node": "pve7",
+      "name": "hyperv.example.invalid",
+      "node": "pve-example",
       "status": "running",
       "maxcpu": 4,
       "maxmem": 8589934592
     },
     {
       "vmid": 103,
-      "name": "HV2PVE-LAB01-DEST",
-      "node": "pve7",
+      "name": "example-guest-DEST",
+      "node": "pve-example",
       "status": "running",
       "maxcpu": 2,
       "maxmem": 2147483648
     },
     {
       "vmid": 104,
-      "name": "hv2pve01",
-      "node": "pve7",
+      "name": "appliance.example.invalid",
+      "node": "pve-example",
       "status": "running",
       "maxcpu": 4,
       "maxmem": 4294967296
     }
   ],
   "environment": {
-    "name": "Nested lab",
-    "description": "Personal workspace"
+    "name": "Demonstration",
+    "description": "Synthetic data only"
   },
   "migration": {
-    "name": "HV2PVE-LAB01",
+    "name": "example-guest",
     "guest_os": "Linux",
     "vcpus": 2,
     "memory_gib": 2,
     "disk_gib": 16,
     "source_platform": "Hyper-V",
-    "source_host": "hv2pve-hv01",
-    "source_network": "vmbr90",
-    "destination_name": "HV2PVE-LAB01-DEST",
-    "destination_node": "pve7",
+    "source_host": "hyperv.example.invalid",
+    "source_network": "source-example",
+    "destination_name": "example-guest-DEST",
+    "destination_node": "pve-example",
     "destination_vmid": 103,
-    "destination_storage": "ceph-vm",
-    "destination_network": "vmbr91"
+    "destination_storage": "example-storage",
+    "destination_network": "isolated-example"
   },
   "roles": {
-    "100": "Nested Hyper-V host",
+    "100": "Example Hyper-V host",
     "103": "Isolated destination",
     "104": "Migration appliance"
-  }
+  },
+  "synthetic": true
 }

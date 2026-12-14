@@ -120,6 +120,7 @@ def execute(jobs, record, settings, environment, key):
     if any(r.get('guided_parent') == record['id'] and r['id'] not in linked for r in jobs.records()):
         raise ValueError('Unlinked stage intent requires inspection; no new operation was dispatched')
     while plan['cursor'] < len(plan['steps']):
+        jobs.management.checkpoint(record)
         step = plan['steps'][plan['cursor']]
         if 'gate' in step:
             step['observation'] = fingerprint(jobs.workspace.state(record['migration_id']))

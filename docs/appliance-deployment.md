@@ -6,9 +6,12 @@ inside Ubuntu and needs no Proxmox API credential or access to another host.
 The result is an HTTPS console with first-visit operator-account setup.
 
 Start with 4 vCPU, 8 GiB RAM and a 32 GiB system disk, with at least 8 GiB free
-in `/var/cache` for builds. Migration staging space is additional: size it for
-the source images, delta bundles and retained verification artifacts in your
-planned workload. The installer does not partition, format or mount disks.
+in `/var/cache` for builds. Provision **512 GiB or larger staging storage** as a
+starting point, sized for the source images and retained deltas. The console
+checks actual free space against the selected source's logical disk size before
+capture; a 256 GiB guest needs about 802 GiB free under its conservative budget.
+See [task cleanup and storage sizing](task-management.md) for the formula and
+cleanup controls. The installer does not partition, format or mount disks.
 Enable the QEMU guest-agent option on the Proxmox VM if you want guest-agent
 reporting; its Ubuntu package is installed automatically.
 

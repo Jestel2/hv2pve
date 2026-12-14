@@ -217,6 +217,7 @@ Do all of this first on a disposable test VM.
 ## Documentation
 
 - [Appliance deployment: one-command install and GUI setup](docs/appliance-deployment.md)
+- [Task cancellation, local cleanup and storage sizing](docs/task-management.md)
 - [Architecture](docs/architecture.md)
 - [Migration workflow](docs/migration-workflow.md)
 - [Hyper-V RCT design](docs/rct-design.md)
