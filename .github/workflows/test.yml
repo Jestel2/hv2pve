@@ -13,13 +13,13 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile Python
-        run: python -m py_compile controller/*.py
+        run: python -m py_compile controller/*.py install/*.py
       - name: Unit tests
         run: python -m unittest discover -s tests -v
       - name: Parse shell scripts
         run: |
           set -e
-          find scripts -type f -name '*.sh' -print0 | xargs -0 -r -n1 bash -n
+          find scripts install -type f -name '*.sh' -print0 | xargs -0 -r -n1 bash -n
 
   powershell:
     runs-on: windows-latest
