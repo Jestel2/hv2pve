@@ -7,6 +7,13 @@ export interface Preflight { phase: string; inventory_observed_at: string; check
 export interface ConnectionSettings { source_mode: string; hyperv_user: string; proxmox_user: string; hyperv_port: number; proxmox_port: number; parent_vmid: number; source_tools: string; source_exports: string; native_helper: string; artifact_url: string; artifact_manifest: string; staging_root: string }
 export interface ConsoleJob { id: string; migration_id: string | null; action: string; status: string; stage: string; created_at: string; finished_at?: string; started_at?: string; error?: string; result?: any; recovery_required?: boolean; resumable?: boolean; recovery_inspected_at?: string; source_terminal_failure?: boolean; recovery_resolution?: {kind: string; message: string}; recovery_resolved?: {kind: string}; checkpoints?: {label: string; status: string}[] }
 
+// Browser acknowledgment is separate from the server-owned job result. A lost
+// response remains uncertain; retrying uses the same request ID and payload.
+export interface Submission {
+  action: string; state: 'sending' | 'accepted' | 'rejected' | 'uncertain';
+  message?: string; job?: ConsoleJob;
+}
+
 export interface GuestInspection {
   passed: boolean; observed_at: string; sequence: number; setup: number; oobe: number; audit: number;
   machine_guid: string; identity_error?: string; desktop_session_present: boolean;
