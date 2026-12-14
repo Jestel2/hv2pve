@@ -6,7 +6,7 @@ inside Ubuntu and needs no Proxmox API credential or access to another host.
 The result is an HTTPS console with first-visit operator-account setup.
 
 Start with 4 vCPU, 8 GiB RAM and a 32 GiB system disk, with at least 8 GiB free
-in `/var/tmp` for builds. Migration staging space is additional: size it for
+in `/var/cache` for builds. Migration staging space is additional: size it for
 the source images, delta bundles and retained verification artifacts in your
 planned workload. The installer does not partition, format or mount disks.
 Enable the QEMU guest-agent option on the Proxmox VM if you want guest-agent
@@ -140,7 +140,7 @@ configuration backup if verification fails. Never remove `operator.json`.
 
 Bootstrap installs Ubuntu packages and downloads pinned Node LTS, locked npm
 packages and .NET/NuGet dependencies. npm and dotnet run as an unprivileged build
-account. Corporate proxy, CA and package-repository policies must be configured
+account in transient systemd jobs with private temporary filesystems. Corporate proxy, CA and package-repository policies must be configured
 on the VM first; the installer does not bypass certificate validation. Fully
 offline installation and ARM guests are not supported by this bootstrap.
 

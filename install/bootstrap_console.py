@@ -38,7 +38,7 @@ SITE = Path('/etc/nginx/conf.d/hv2pve-console.conf')
 BUILD_USER = 'hv2pve-build'
 NODE_VERSION = 'v24.24.0'  # LTS release verified 2026-12-14; installer records its digest.
 PACKAGES = ['ca-certificates', 'curl', 'git', 'python3', 'rsync', 'openssh-client',
-            'openssl', 'nginx', 'procps', 'xz-utils', 'qemu-utils', 'qemu-guest-agent', 'dotnet-sdk-8.0']
+            'openssl', 'nginx', 'xz-utils', 'qemu-utils', 'qemu-guest-agent', 'dotnet-sdk-8.0']
 
 
 def run(argv, **kwargs):
@@ -269,7 +269,7 @@ def main():
     git=['git','-c','safe.directory='+str(repo),'-C',repo]
     commit=output([*git,'rev-parse','HEAD'])
     if output([*git,'status','--porcelain','--untracked-files=no']):raise ValueError('Commit or discard tracked source changes before installing')
-    if shutil.disk_usage('/var/tmp').free<8*1024**3:raise ValueError('At least 8 GiB free build space is required in /var/tmp')
+    if shutil.disk_usage('/var/cache').free<8*1024**3:raise ValueError('At least 8 GiB free build space is required in /var/cache')
     # Record ownership before any install mutation so an interrupted first
     # attempt can be retried without adopting an unrelated installation.
     if not MARKER.exists():
@@ -283,7 +283,7 @@ def main():
         subprocess.run(['systemctl','start','qemu-guest-agent'],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     if subprocess.run(['id',BUILD_USER],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
         run(['useradd','--system','--create-home','--home-dir','/var/cache/hv2pve-build','--shell','/usr/sbin/nologin',BUILD_USER])
-    with tempfile.TemporaryDirectory(prefix='hv2pve-build-',dir='/var/tmp') as temporary:
+    with tempfile.TemporaryDirectory(prefix='hv2pve-build-',dir='/var/cache') as temporary:
         build=Path(temporary);build.chmod(0o755)
         archive=build/'source.tar'
         with archive.open('wb') as target:
@@ -297,21 +297,33 @@ def main():
         scratch=source/'.build-tmp';scratch.mkdir(mode=0o700)
         write_file(source/'global.json',json.dumps({'sdk':{'version':'8.0.100','rollForward':'latestFeature'}})+'\n')
         run(['chown','-R',BUILD_USER+':'+BUILD_USER,source])
-        build_env=['runuser','-u',BUILD_USER,'--','env','HOME=/var/cache/hv2pve-build','DOTNET_CLI_HOME=/var/cache/hv2pve-build',f'TMPDIR={scratch}',f'PATH={node}:/usr/bin:/bin','DOTNET_CLI_TELEMETRY_OPTOUT=1','DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1']
+        def build_command(directory,argv):
+            # .NET 8 uses system-wide named-mutex files, independently of
+            # TMPDIR. A transient unit gives the unprivileged builder its own
+            # /tmp and /var/tmp, and kills child processes when the job exits.
+            # The build tree lives in /var/cache so it remains visible inside
+            # that namespace. No package hook executes with root privileges.
+            run(['systemd-run','--quiet','--wait','--pipe','--collect',
+                 '--property=User='+BUILD_USER,'--property=Group='+BUILD_USER,
+                 '--property=PrivateTmp=yes','--property=NoNewPrivileges=yes',
+                 '--property=WorkingDirectory='+str(directory),
+                 'env','HOME=/var/cache/hv2pve-build','DOTNET_CLI_HOME=/var/cache/hv2pve-build',
+                 f'TMPDIR={scratch}',f'PATH={node}:/usr/bin:/bin',
+                 'DOTNET_CLI_TELEMETRY_OPTOUT=1','DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1',*argv])
         print('[2/5] Building the committed web UI and Windows helper',flush=True)
-        run([*build_env,'npm','ci'],cwd=source/'ui')
-        run([*build_env,'npm','run','check'],cwd=source/'ui');run([*build_env,'npm','run','build'],cwd=source/'ui')
+        build_command(source/'ui',['npm','ci'])
+        build_command(source/'ui',['npm','run','check'])
+        build_command(source/'ui',['npm','run','build'])
         helper=source/'controller/native-helper';helper.mkdir();run(['chown',BUILD_USER+':'+BUILD_USER,helper])
-        run([*build_env,'dotnet','publish','native/Hv2Pve.Rct/Hv2Pve.Rct.csproj','-c','Release','-r','win-x64',
+        build_command(source,['dotnet','publish','native/Hv2Pve.Rct/Hv2Pve.Rct.csproj','-c','Release','-r','win-x64',
              '--self-contained','true','-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true',
-             '-p:EnableCompressionInSingleFile=true','-o',helper],cwd=source)
+             '-p:EnableCompressionInSingleFile=true','-o',helper])
         executable=helper/'Hv2Pve.Rct.exe'
         if executable.read_bytes()[:2]!=b'MZ':raise ValueError('Build did not produce a Windows helper')
         executable.rename(helper/'hv2pve-rct-win-x64.exe');executable=helper/'hv2pve-rct-win-x64.exe'
         write_file(helper/'manifest.json',json.dumps({'source_commit':commit,'sha256':hashlib.sha256(executable.read_bytes()).hexdigest(),'size':executable.stat().st_size},indent=2)+'\n')
         # Package build hooks cannot retain access to the root installation
-        # script. Terminate leftover build processes and seal the build tree.
-        subprocess.run(['pkill','-KILL','-u',BUILD_USER],check=False)
+        # script. Transient units have exited; seal the build tree.
         run(['chown','-R','root:root',source]);run(['chmod','-R','go-w',source])
         write_file(source/'install/install-ui-console.sh',installer)
         print('[3/5] Configuring HTTPS and management-network access',flush=True)
