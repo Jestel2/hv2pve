@@ -42,3 +42,24 @@ button.brand{border:0;background:none}button.brand:hover{opacity:.85}
 .cleanup-preview code { overflow-wrap: anywhere; }
 .cleanup-preview label { display: grid; gap: .4rem; margin: 1rem 0; }
 .task-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; justify-content: flex-end; }
+
+.phase-overview { margin: 0 0 18px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.phase-overview-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 12px; }
+.phase-overview-heading strong { color: var(--text); font-weight: 600; }
+.phase-overview-heading span { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.phase-overview>progress { display: block; width: 100%; height: 5px; margin-top: 12px; accent-color: var(--accent); }
+.phase-details.flow-details { margin-top: 10px; padding: 0; border: 0; }
+.phase-details .phase-track { margin: 14px 0 4px; }
+.guided-setup-heading h4 { margin-top: 0; }
+.guided-setup-heading p { max-width: 720px; margin-top: 7px; }
+.guided-setup .checkpoint-checks label, .guided-setup .guided-source-confirm { display: flex; align-items: flex-start; }
+.guided-run-options { margin-top: 10px; }
+.guided-run-options>summary { display: flex; justify-content: space-between; gap: 12px; }
+.guided-run-options label { display: block; margin-top: 12px; }
+.guided-source-confirm { margin: 18px 0; }
+.evidence-details>summary { min-height: 28px; }
+@media(max-width:760px) {
+  .phase-overview-heading { align-items: flex-start; flex-direction: column; gap: 4px; }
+  .phase-overview-heading span { white-space: normal; }
+  .guided-run-options>summary { display: block; }
+}
