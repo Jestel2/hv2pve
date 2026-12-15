@@ -71,7 +71,7 @@
     {/if}
     <details class="flow-details guided-run-options"><summary>Cutover options · {policy==='pause'?'Ask before downtime':'Downtime authorized at start'}</summary>
       {#if migration.workflow?.production_qualified}<label>Network scope<select aria-label="Guided network scope" bind:value={scope}><option value="isolated-rehearsal">Finish on isolated network</option><option value="production">Move destination to production network</option></select></label>{:else}<p class="flow-caption">This guest profile is not production-qualified, so the destination will remain on the isolated network.</p>{/if}
-      <label>Downtime approval<select aria-label="Downtime policy" bind:value={policy}><option value="pause">Pause and ask before shutting down source</option><option value="automatic">Authorize downtime at start</option></select></label>
+      <label>Downtime approval<select aria-label="Downtime approval" bind:value={policy}><option value="pause">Pause and ask before shutting down source</option><option value="automatic">Authorize downtime at start</option></select></label>
       <p class="flow-caption">Default: stop at the cutover checkpoint and ask before source shutdown.</p>
     </details>
     {#if required.length && !preparationConfirmed}<p class="guided-start-hint">Open Guest preparation to review the requirements before starting.</p>{/if}
