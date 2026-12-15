@@ -38,7 +38,7 @@ try {
     return route.fulfill({status:202,json:job});
   });
   await page.goto(origin);await page.locator('.queue-row').first().click();
-  await page.getByRole('button',{name:'Advanced stage controls',exact:true}).click();
+  await page.getByRole('button',{name:'Advanced migration controls',exact:true}).click();
   const panel=page.getByRole('region',{name:'Current migration phase'});
   const stop=()=>page.getByRole('button',{name:'Stop isolated test',exact:true});
   const refresh=()=>page.getByRole('button',{name:'Refresh data'}).click();
