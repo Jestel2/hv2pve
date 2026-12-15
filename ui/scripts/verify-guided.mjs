@@ -59,7 +59,7 @@ try {
   assert.equal(await page.getByRole('button',{name:'Advanced stage controls'}).count(),0);
   // A reload keeps the server-owned gate and run policy, but does not invent
   // checked attestations from a previous browser form.
-  await page.reload();await page.locator('.queue-row').first().click();
+  await page.reload();await page.getByRole('button',{name:'Confirm checks and continue',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Confirm checks and continue',exact:true}).isDisabled(),true);
   for(let gate=0;gate<2;gate++){
     await page.getByRole('heading',{name:gate===0?'Check the destination copy':'Review the latest copy',level:4,exact:true}).waitFor();
@@ -77,7 +77,7 @@ try {
   await page.getByRole('link',{name:'Download migration report'}).waitFor();
   // The alternate pre-start policy adds exactly one downtime authorization gate.
   data.jobs=[];migration.phase='SEEDED';w.sequence=0;
-  await page.reload();await page.locator('.queue-row').first().click();
+  await page.reload();await page.getByRole('button',{name:'Continue migration',exact:true}).waitFor();
   await page.locator('.guided-run-options > summary').click();
   assert.equal(await page.getByRole('combobox',{name:'Downtime approval'}).inputValue(),'pause');
   await start.click();
