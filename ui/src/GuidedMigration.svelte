@@ -9,7 +9,7 @@
   let policy=$state('pause');
   let scope=$state('isolated-rehearsal');
   let consistency=$state('');
-  let sourceConfirmed=$state(false);
+  let preparationConfirmed=$state(false);
   let checks=$state<string[]>([]);
   let formKey='';
   let plan=$derived(job?.guided);
@@ -22,29 +22,51 @@
     downtime:{title:'Ready for source downtime',description:'Continuing authorizes source shutdown, final synchronization and destination activation. The server will carry out these steps in order.',checks:[['authorize-downtime','Begin source downtime and cut over now.']]},
     destination:{title:'Verify the migrated destination',description:'The source is off. Verify the destination, then finish the migration. Recovery snapshots and both VM records are retained.',checks:[['signin','Ordinary sign-in reaches a usable desktop.'],['workload','The application and its data are correct.'],['network','Network connectivity and machine identity are correct.']]},
   };
-  let required=$derived(gate?gates[gate]?.checks||[]:preparation?(profile?.checks||[]).map(c=>[c,c.replaceAll('-',' ')]):[]);
+  const preparationText:Record<string,string>={
+    'boot-drivers':'Confirm the guest can boot with the selected Proxmox virtual hardware.',
+    'linux-boot':'Confirm the Linux initramfs supports the selected virtual storage and network devices.',
+    'network-mapping':'Confirm the destination maps to the isolated test network.',
+    'isolated-clone':'Keep the first destination boot isolated from production.',
+    'windows-recovery':'Confirm Windows recovery is available through the approved recovery process.',
+    'windows-roles':'Review Windows roles and workloads for isolated testing.',
+    'secure-boot':'Confirm Secure Boot requirements for this guest.',
+  };
+  let required=$derived(gate?gates[gate]?.checks||[]:preparation?(profile?.checks||[]).map(c=>[c,preparationText[c]||c.replaceAll('-',' ')]):[]);
+  let startDisabled=$derived(disabled||!profile||(migration.phase==='DISCOVERED'&&!consistency)||(preparation&&!preparationConfirmed));
   $effect(()=>{
     const key=`${migration.id}:${job?.id}:${plan?.cursor}`;
-    if(key!==formKey){formKey=key;checks=[];sourceConfirmed=false;}
+    if(key!==formKey){formKey=key;checks=[];preparationConfirmed=false;}
   });
-  function start(){return act('start-run',{confirm:migration.name,cutover_policy:policy,scope,...(migration.phase==='DISCOVERED'?{consistency}:{}),checks});}
+  function start(){return act('start-run',{confirm:migration.name,cutover_policy:policy,scope,...(migration.phase==='DISCOVERED'?{consistency}:{}),checks:preparationConfirmed?required.map(([id])=>id):[]});}
   function proceed(){return act('continue-run',{confirm:migration.name,run_id:job!.id,gate,checks});}
 </script>
 
 {#if !job}
   <div class="guided-setup">
     <div class="guided-setup-heading"><h4>{migration.phase==='DISCOVERED'?'Guided migration':'Guided continuation'}</h4>
-      <p>The appliance runs each mechanical step in order. Confirm source preparation here, then verify the guest or approve downtime when prompted. You can leave this page while it works.</p>
+      <p>We’ll capture the source and build an isolated copy. You verify the guest before any source downtime.</p>
+      <p class="guided-idle-status" role="status">No guided job has been submitted for this migration.</p>
     </div>
-    {#if migration.phase==='DISCOVERED'}<label>Baseline consistency<select aria-label="Guided capture consistency" bind:value={consistency}><option value="" disabled>Choose consistency</option><option value="ApplicationConsistent">Application consistent</option><option value="CrashConsistent">Crash consistent</option></select></label><p class="flow-caption">Crash consistency does not prove application quiescence. A failed application-consistent capture will pause for your decision.</p>{:else}<p class="flow-caption">The existing baseline, destination and completed work are retained.</p>{/if}
-    {#if required.length}<fieldset class="checkpoint-checks"><legend>Source preparation · {checks.length} of {required.length} confirmed</legend>{#each required as [id,text]}<label><input type="checkbox" value={id} bind:group={checks}/>{text}</label>{/each}</fieldset>{/if}
-    <details class="flow-details guided-run-options"><summary>Run options · {scope==='isolated-rehearsal'?'Isolated rehearsal':'Production'} · {policy==='pause'?'pause before downtime':'authorize downtime at start'}</summary>
+    {#if migration.phase==='DISCOVERED'}
+      <label class="guided-consistency">Baseline consistency
+        <select aria-label="Guided capture consistency" bind:value={consistency}><option value="" disabled>Choose consistency</option><option value="ApplicationConsistent">Application consistent</option><option value="CrashConsistent">Crash consistent</option></select>
+      </label>
+      <p class="flow-caption">Application-consistent capture is attempted first. If it fails, the run pauses; it never silently downgrades.</p>
+    {/if}
+    {#if required.length}
+      <details class="flow-details guided-preparation-details">
+        <summary>Guest preparation · {required.length} requirements</summary>
+        <ul class="guided-preparation-list">{#each required as [id,text]}<li><strong>{id.replaceAll('-',' ')}</strong><span>{text}</span></li>{/each}</ul>
+      </details>
+      <label class="checkpoint-label guided-preparation-confirm"><input type="checkbox" bind:checked={preparationConfirmed}/><span>I completed these preparation checks for <strong>{migration.name}</strong>.</span></label>
+    {/if}
+    <details class="flow-details guided-run-options"><summary>{scope==='isolated-rehearsal'?'Isolated rehearsal':'Production migration'} · {policy==='pause'?'Pause before downtime':'Automatic downtime'} · Options</summary>
       <label>Network scope<select aria-label="Guided network scope" bind:value={scope}><option value="isolated-rehearsal">Isolated rehearsal</option><option value="production" disabled={!migration.workflow?.production_qualified}>Production migration{!migration.workflow?.production_qualified?' — qualification required':''}</option></select></label>
       <label>Source downtime<select aria-label="Downtime policy" bind:value={policy}><option value="pause">Ask before source downtime</option><option value="automatic">Authorize downtime at start</option></select></label>
-      <p class="flow-caption">Isolated rehearsal keeps the destination off the production network. Automatic downtime authorizes source shutdown, final synchronization and activation after your guest checks pass.</p>
+      <p class="flow-caption">The default keeps the destination isolated and pauses before shutting down the source. Automatic downtime can be selected only when that is intended.</p>
     </details>
-    <label class="checkpoint-label guided-source-confirm"><input type="checkbox" bind:checked={sourceConfirmed}/><span>I reviewed this run for <strong>{migration.name}</strong> on {migration.host}.</span></label>
-    <button class="primary" disabled={disabled||!profile||(migration.phase==='DISCOVERED'&&!consistency)||!sourceConfirmed||checks.length!==required.length} onclick={start}>{migration.phase==='DISCOVERED'?'Start guided migration':'Continue guided migration'}</button>
+    {#if required.length && !preparationConfirmed}<p class="guided-start-hint">Open Guest preparation to review the requirements before starting.</p>{/if}
+    <button class="primary guided-start-button" disabled={startDisabled} onclick={start}>{migration.phase==='DISCOVERED'?(scope==='isolated-rehearsal'?'Start isolated rehearsal':'Start production migration'):'Continue guided migration'}</button>
   </div>
 {:else if job.status==='WAITING' && gate}
   <div class="guided-checkpoint">

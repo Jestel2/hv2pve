@@ -57,6 +57,24 @@
     } catch (e) {
       const rejected=e instanceof RequestError && [400,401,403,404,409,422].includes(e.status);
       if (rejected) uncertainRequests.delete(key);
+      const conflictMessage=e instanceof Error?e.message.toLowerCase():'';
+      const jobConflict=Boolean(migrationId) && (e instanceof RequestError && e.status===409 ||
+        conflictMessage.includes('conflicting job') || conflictMessage.includes('another job owns') ||
+        conflictMessage.includes('belongs to a guided run'));
+      if (jobConflict && migrationId) {
+        try {
+          const latest: WorkspaceData = await request('/api/workspace');
+          onupdate(latest); refreshVersion++;
+          const prior=latest.jobs
+            ?.filter(j=>j.migration_id===migrationId && ['QUEUED','RUNNING','WAITING'].includes(j.status))
+            .sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))[0];
+          if (prior) {
+            const note=`This migration already has a ${prior.status==='WAITING'?'guided run waiting for your check':'job in progress'}: ${prior.stage}. No second job was started.`;
+            submissions[key]={action:prior.action,state:'accepted',job:prior,message:note};
+            return prior;
+          }
+        } catch { /* Preserve the original rejection when current state is unavailable. */ }
+      }
       submissions[key]={action,state:rejected?'rejected':'uncertain',message:e instanceof Error?e.message:'No server acknowledgment received'};
       throw e;
     } finally { submitting=false; }
@@ -80,8 +98,38 @@
   });
   let rows = $derived(data.migrations.filter(m => `${m.name} ${m.host} ${m.phase}`.toLowerCase().includes(query.toLowerCase())));
   let selected = $derived(data.migrations.find(m => m.id === selectedId));
+  let selectedSourceMigration = $derived(existingForSource(sourceId));
   const date = (value: string | null) => value ? new Date(value).toLocaleString('en-GB', {timeZone:'UTC',hour12:false}) + ' UTC' : 'No observation';
   class RequestError extends Error { status:number; constructor(message:string, status:number) { super(message); this.status=status; } }
+  function existingForSource(id: string) {
+    const source = data.inventory.sources.find(item => item.id === id);
+    return source && data.migrations.find(m => m.source_id === source.id && m.host === source.host && m.phase !== 'CLOSED');
+  }
+  function openExistingMigration(migration: WorkspaceData['migrations'][number]) {
+    selectedId = migration.id; report = null; creating = false; error = '';
+    message = `Opened the existing ${migration.name} record at ${migration.phase.replaceAll('_',' ').toLowerCase()}. No new job was started.`;
+  }
+  async function createMigration() {
+    try {
+      const result = await request('/api/migrations',{source_id:sourceId,guest_profile:profile||null,destination_name:destinationName.trim()});
+      selectedId=result.id;report=null;creating=false;await refresh();
+      message='Migration record created. No VM operation has been started yet.';
+    } catch (e) {
+      if (e instanceof RequestError && e.status === 409 && /migration already exists/i.test(e.message)) {
+        let existing: WorkspaceData['migrations'][number] | undefined;
+        try {
+          const latest: WorkspaceData = await request('/api/workspace');
+          onupdate(latest);
+          const source = latest.inventory.sources.find(item => item.id === sourceId);
+          existing = source && latest.migrations.find(m => m.source_id === source.id && m.host === source.host && m.phase !== 'CLOSED');
+        }
+        catch { /* Keep the conflict actionable even if its refresh also fails. */ }
+        if (existing) { openExistingMigration(existing); return; }
+        throw new Error('This source already has a migration record. Refresh the migration list and open that record; no new record was created.');
+      }
+      throw e;
+    }
+  }
   async function request(path: string, payload?: object) {
     const response = await fetch(path, {signal:AbortSignal.timeout(15000),...(payload ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)} : {})});
     if (response.status===401) sessionExpired=true;
@@ -128,8 +176,36 @@
     </section>
     {#if data.console}<ConsoleSetup {data} {request} {refresh} {run} {submit}/>{/if}
   {:else if view === 'Migrations'}
-    <div class="section-heading"><h2>Migration queue <span>{data.migrations.length}</span></h2><button class="primary" disabled={busy || !data.inventory.sources.length} onclick={() => {creating=!creating;destinationNameEdited=false;error='';}}>+ New migration</button></div>
-    {#if creating}<section class="detail create-panel"><h2>Create migration</h2><p>Select an observed source, guest profile and unique Proxmox destination name. This creates a controller record; it does not touch either VM.</p><form onsubmit={(event) => {event.preventDefault(); run(async () => {const result=await request('/api/migrations',{source_id:sourceId,guest_profile:profile||null,destination_name:destinationName.trim()});selectedId=result.id;report=null;creating=false;await refresh();message='Migration created from observed inventory.';});}}><div class="settings-grid"><label>Source VM<select aria-label="Source VM" required bind:value={sourceId}><option value="">Select a source VM</option>{#each data.inventory.sources as source}<option value={source.id}>{source.name} · {source.host}</option>{/each}</select></label><label>Guest profile<select aria-label="Guest profile" bind:value={profile}><option value="">Choose before creating destination</option>{#each profiles as p}<option value={p.id}>{p.name}</option>{/each}</select></label><label>Proxmox destination name<input aria-label="Proxmox destination name" required minlength="1" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9_.-]*" bind:value={destinationName} oninput={() => destinationNameEdited=true} placeholder="Unique destination VM name" /></label></div><div class="form-footer"><span class="subtle">Profile selection does not attest guest preparation. Storage and networks are selected in Environment settings.</span><button class="primary" disabled={busy||!sourceId||!destinationName.trim()}>Create migration record</button></div></form></section>{/if}
+    <div class="section-heading"><h2>Migration queue <span>{data.migrations.length}</span></h2><button class="primary" disabled={busy || !data.inventory.sources.length} onclick={() => {const next=!creating;creating=next;destinationNameEdited=false;error='';if(next){sourceId='';profile='';}}}>+ New migration</button></div>
+    {#if creating}
+      <section class="detail create-panel">
+        <h2>Create migration</h2>
+        <p>Choose an observed source. Existing migrations open their current record; a new record does not start VM work.</p>
+        <form onsubmit={(event) => {event.preventDefault();run(createMigration);}}>
+          <label>Source VM
+            <select aria-label="Source VM" required bind:value={sourceId} onchange={() => {profile='';destinationNameEdited=false;}}>
+              <option value="">Select a source VM</option>
+              {#each data.inventory.sources as source}
+                <option value={source.id}>{source.name} · {source.host}{existingForSource(source.id)?' · already tracked':''}</option>
+              {/each}
+            </select>
+          </label>
+          {#if selectedSourceMigration}
+            <div class="existing-migration" role="status">
+              <div><strong>Already tracked · {selectedSourceMigration.phase.replaceAll('_',' ').toLowerCase()}</strong>
+                <p>This source already has a migration record. No duplicate record or job will be created.</p></div>
+              <button type="button" class="primary" onclick={() => openExistingMigration(selectedSourceMigration!)}>Open existing migration</button>
+            </div>
+          {:else}
+            <div class="settings-grid">
+              <label>Guest profile<select aria-label="Guest profile" bind:value={profile}><option value="">Choose before creating destination</option>{#each profiles as p}<option value={p.id}>{p.name}</option>{/each}</select></label>
+              <label>Proxmox destination name<input aria-label="Proxmox destination name" required minlength="1" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9_.-]*" bind:value={destinationName} oninput={() => destinationNameEdited=true} placeholder="Unique destination VM name" /></label>
+            </div>
+            <div class="form-footer"><span class="subtle">Profile and network settings can be reviewed before any VM work starts.</span><button class="primary" disabled={busy||!sourceId||!profile||!destinationName.trim()}>Create migration record</button></div>
+          {/if}
+        </form>
+      </section>
+    {/if}
     <div class="toolbar"><label class="search"><span aria-hidden="true">⌕</span><input aria-label="Search controller migrations" placeholder="Search migrations…" bind:value={query}/></label></div>
     <section class="queue" aria-label="Controller migration queue"><div class="queue-labels"><span>Virtual machine</span><span>Destination</span><span>Stage</span><span>Readiness</span></div>{#each rows as migration}<button class="queue-row" class:selected={selectedId === migration.id} onclick={() => {selectedId=selectedId === migration.id?'':migration.id;report=null;}}><span class="vm-cell"><span class="vm-icon">▱</span><span><strong>{migration.name}</strong><small>{migration.host} · {migration.disk_count} disk(s)</small></span></span><span class="destination">{migration.destination_vmid ? `VM ${migration.destination_vmid}` : (migration.destination_name || 'Not allocated')}</span><span class="stage">{migration.phase.replaceAll('_',' ').toLowerCase()}</span><span class="subtle">{migration.workflow?.completion ? migration.workflow.completion.outcome.replaceAll('_',' ').toLowerCase() : migration.workflow?.title || (migration.validation.baseline_verified ? 'Baseline recorded' : 'Baseline pending')}</span></button>{:else}<div class="empty"><strong>{query ? 'No migrations match' : 'No migration records yet'}</strong><p>{query ? 'Try a different search.' : 'Create a record from the observed source inventory.'}</p></div>{/each}</section>
     {#if selected}<section class="detail"><div class="detail-heading"><div><div class="eyebrow">MIGRATION DETAILS</div><h2>{selected.name}</h2></div><button class="secondary" disabled={busy} onclick={() => run(async () => {report=await request(`/api/migrations/${selected!.id}/preflight`);})}>Inspect preflight</button></div><div class="workspace-state"><p>{selected.phase.replaceAll('_',' ').toLowerCase()} <span class="note-divider">·</span> Updated {date(selected.updated_at)}</p><div class="state-facts"><span>{selected.processor_count} vCPU</span><span>{selected.memory_startup_bytes / 1073741824} GiB RAM</span><span>Generation {selected.generation}</span><span>{selected.guest_profile || 'Choose before destination creation'}</span></div>{#if selected.storage}<div class="storage-summary" role="status"><strong>Appliance staging</strong><span>{(selected.storage.free_bytes/1073741824).toFixed(1)} GiB free of {(selected.storage.total_bytes/1073741824).toFixed(1)} GiB</span><p class:workspace-error={!selected.storage.passed}>{selected.storage.detail}</p></div>{/if}{#if data.console}<MigrationActions migration={selected} {data} {run} {submit} submission={submissions[selected.id]} requestBusy={busy} {submitting} {connectionError} {sessionExpired} {refresh} {retrySubmission}/>{:else}<p>No destination allocation or execution is performed from this workspace yet.</p>{/if}
