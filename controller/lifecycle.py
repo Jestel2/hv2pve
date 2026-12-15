@@ -94,14 +94,14 @@ class Lifecycle:
         s = self.state()
         bridges = [s.destination['test_vnet'], s.destination['production_vnet']]
         if not all(bridges) or bridges[0] == bridges[1]:
-            raise ValueError('Distinct isolated rehearsal networks are required')
+            raise ValueError('Distinct isolated validation networks are required')
         for bridge in bridges:
             links = json.loads(self.connection.pve(['ip', '-j', 'link', 'show', 'master', bridge]))
             if any(not x['ifname'].startswith(('tap', 'fwpr', 'fwln')) for x in links):
-                raise ValueError('Rehearsal bridge has an unverified uplink: ' + bridge)
+                raise ValueError('Isolated validation bridge has an unverified uplink: ' + bridge)
             addrs = json.loads(self.connection.pve(['ip', '-j', 'addr', 'show', 'dev', bridge]))
             if len(addrs) != 1 or any(a.get('scope') != 'link' for a in addrs[0]['addr_info']):
-                raise ValueError('Rehearsal bridge has routed addressing: ' + bridge)
+                raise ValueError('Isolated validation bridge has routed addressing: ' + bridge)
         if Path('/proc/sys/net/ipv4/ip_forward').read_text().strip() != '0':
             raise ValueError('Disable appliance forwarding before an isolated rehearsal')
         if not source['forwarding'] or any(v not in ('Disabled', '0') for v in source['forwarding']):

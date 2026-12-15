@@ -436,7 +436,7 @@ def cmd_activate_production(args: argparse.Namespace) -> int:
     if state.sync.get("pending_reference_point") or not state.validation.get("last_sync_verified"):
         raise SafetyError("a pending or unverified sync blocks production activation")
     if state.cutover.get("scope", "production") != "production":
-        raise SafetyError("isolated rehearsal authorization cannot activate production")
+        raise SafetyError("isolated validation cannot activate the production network")
     if state.destination.get("guest_qualification") == "unqualified":
         raise SafetyError("guest profile is not production-qualified")
     pve = _pve(args)

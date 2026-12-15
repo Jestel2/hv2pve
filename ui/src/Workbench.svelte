@@ -69,7 +69,7 @@
             ?.filter(j=>j.migration_id===migrationId && ['QUEUED','RUNNING','WAITING'].includes(j.status))
             .sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))[0];
           if (prior) {
-            const note=`This migration already has a ${prior.status==='WAITING'?'guided run waiting for your check':'job in progress'}: ${prior.stage}. No second job was started.`;
+            const note=`This migration already has ${prior.status==='WAITING'?'a check waiting for you':'work in progress'}: ${prior.stage}. No duplicate job was started.`;
             submissions[key]={action:prior.action,state:'accepted',job:prior,message:note};
             return prior;
           }
@@ -93,7 +93,7 @@
   $effect(() => {
     if (!destinationNameEdited) {
       const source = data.inventory.sources.find(item => item.id === sourceId);
-      destinationName = source ? `${source.name}-DEST` : '';
+      destinationName = source ? source.name : '';
     }
   });
   let rows = $derived(data.migrations.filter(m => `${m.name} ${m.host} ${m.phase}`.toLowerCase().includes(query.toLowerCase())));
@@ -199,9 +199,9 @@
           {:else}
             <div class="settings-grid">
               <label>Guest profile<select aria-label="Guest profile" bind:value={profile}><option value="">Choose before creating destination</option>{#each profiles as p}<option value={p.id}>{p.name}</option>{/each}</select></label>
-              <label>Proxmox destination name<input aria-label="Proxmox destination name" required minlength="1" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9_.-]*" bind:value={destinationName} oninput={() => destinationNameEdited=true} placeholder="Unique destination VM name" /></label>
+              <label>Proxmox VM name<input aria-label="Proxmox VM name" required minlength="1" maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9_.-]*" bind:value={destinationName} oninput={() => destinationNameEdited=true} placeholder="Same as source by default" /></label>
             </div>
-            <div class="form-footer"><span class="subtle">Profile and network settings can be reviewed before any VM work starts.</span><button class="primary" disabled={busy||!sourceId||!profile||!destinationName.trim()}>Create migration record</button></div>
+            <div class="form-footer"><span class="subtle">One source VM maps to one Proxmox VM. Review guest and network checks before migration starts.</span><button class="primary" disabled={busy||!sourceId||!profile||!destinationName.trim()}>Create migration record</button></div>
           {/if}
         </form>
       </section>

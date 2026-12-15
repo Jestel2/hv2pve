@@ -77,11 +77,11 @@ must have the required Hyper-V permissions.
 ## Migration workflow
 
 Use **New migration** to select one currently observed source, its guest profile
-and a unique destination VM name. The suggested destination name appends `-DEST`
-to the source name; edit it when an existing Proxmox VM uses that name. Select
+and a unique destination VM name. The destination defaults to the source name
+in Proxmox's separate VM inventory; edit it when that name already exists. Select
 destination storage and test/production networks in Environment settings; those
 choices apply to the configured workspace. Each new record starts at `DISCOVERED`;
-it does not inherit progress from an earlier manual rehearsal.
+it does not inherit progress from an earlier manual migration attempt.
 
 The migration view shows eight phases: **Preflight → Baseline → Create
 destination → Isolated validation → Synchronize → Cutover → Validate

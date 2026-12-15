@@ -33,8 +33,8 @@ try {
   await page.getByRole('button',{name:'New migration',exact:false}).click();
   await page.getByRole('combobox',{name:'Source VM',exact:true}).selectOption('source-1');
   await page.getByRole('combobox',{name:'Guest profile',exact:true}).selectOption('windows-11');
-  const destinationName=page.getByRole('textbox',{name:'Proxmox destination name',exact:true});
-  assert.equal(await destinationName.inputValue(),'functional-guest-DEST');
+  const destinationName=page.getByRole('textbox',{name:'Proxmox VM name',exact:true});
+  assert.equal(await destinationName.inputValue(),'functional-guest');
   await destinationName.fill('functional-guest-custom');
   await page.getByRole('button',{name:'Create migration record',exact:true}).click();
   await page.getByText('Migration record created. No VM operation has been started yet.',{exact:true}).waitFor();

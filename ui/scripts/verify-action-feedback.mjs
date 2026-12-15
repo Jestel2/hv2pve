@@ -38,7 +38,7 @@ try {
     return route.fulfill({status:202,json:job});
   });
   await page.goto(origin);await page.locator('.queue-row').first().click();
-  await page.getByRole('button',{name:'Advanced stage controls',exact:true}).click();
+  await page.getByRole('button',{name:'Advanced migration controls',exact:true}).click();
   const panel=page.getByRole('region',{name:'Current migration phase'});
   const stop=()=>page.getByRole('button',{name:'Stop isolated test',exact:true});
   const refresh=()=>page.getByRole('button',{name:'Refresh data'}).click();
@@ -73,9 +73,9 @@ try {
   assert.equal(accepted.size,1);
   // A durable job failure is reported inline even when it does not require recovery.
   mode='normal';await page.getByRole('button',{name:'Record isolated validation'}).click();
-  await panel.getByText('Record isolated validation · Queued',{exact:true}).waitFor();
+  await panel.getByText('Record destination checks · Queued',{exact:true}).waitFor();
   const validation=data.jobs[0];validation.status='FAILED';validation.error='Fixture: live guest verification failed';
-  await refresh();await panel.getByText('Record isolated validation · Failed',{exact:true}).waitFor();
+  await refresh();await panel.getByText('Record destination checks · Failed',{exact:true}).waitFor();
   await panel.getByText(validation.error,{exact:true}).waitFor();
   // Lost POST response: explicitly check the identical request ID and payload;
   // the accepted job is reused, never replaced with another VM operation.

@@ -6,10 +6,16 @@ Existing lifecycle guards remain authoritative.
 
 ## Operator flow
 
-Configure the source, destination, consistency policy and guest preparation once.
-Review the exact source/destination identity, network mapping and intended outcome
-before Start. The server advances mechanical stages automatically and displays
-their durable checkpoints. Closing the tab does not stop a running operation.
+The normal path is one observed Hyper-V VM to one Proxmox VM. The destination
+defaults to the source name, retains generation, vCPU count and startup RAM, and
+maps every exported source disk to one destination disk. Ambiguous or extra disk
+exports stop before seeding. Network settings are validated separately; the
+destination boots on the isolated test network while the source stays online.
+
+Application-consistent capture is selected by default. Review guest preparation,
+then Start migration. The server advances mechanical stages automatically and
+shows the next real operator decision. Closing the tab does not stop a running
+operation.
 
 Where ordinary sign-in or application correctness cannot be established by a
 configured check, pause with one clear validation form. Its primary action is
@@ -17,14 +23,11 @@ configured check, pause with one clear validation form. Its primary action is
 records the scoped attestations and advances. The operator should never need to
 discover a separate Stop button to enable validation.
 
-Choose the downtime policy before starting:
-
-- Complete migration with source downtime and cutover authorized at Start.
-- Prepare and test automatically, then authorize downtime once at the cutover gate.
-
-Both choices finish with verified destination activation and record closure.
-Network scope is selected separately; unqualified profiles remain restricted to
-isolated runs. An isolated run does not automatically roll back.
+By default, the run pauses before shutting down the source. An advanced option
+can authorize downtime at Start. Either choice still requires live guest checks;
+neither fabricates workload validation. Unqualified profiles
+remain blocked from production network activation. Keeping a destination
+isolated is a validation result, not a production cutover.
 
 Keep live guest/workload verification distinct from permission to perform future
 work. Upfront authorization cannot attest that a not-yet-booted image has passed.
@@ -60,9 +63,9 @@ An old unrelated successful job must not look like the current run completed.
 
 ## Acceptance checks
 
-- A new run advances from preflight through verified baseline and isolated boot
+- A new run advances from preflight through verified baseline and isolated test
   without individual stage clicks.
-- Continuing guest validation stops the isolated clone before marking it tested.
+- Continuing guest validation stops the destination copy before marking it tested.
 - Closing/reopening the UI preserves progress and a waiting validation checkpoint.
 - Duplicate Start/Continue requests do not create duplicate stage jobs.
 - A failing preflight, failed capture, unknown CLI result or failed identity check

@@ -36,7 +36,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_default_and_custom_destination_names_are_persisted(self):
         default = self.workspace.create({"source_id": "source-1"})
-        self.assertEqual(default["destination_name"], "guest-DEST")
+        self.assertEqual(default["destination_name"], "guest")
 
         custom_workspace = Workspace(self.root / "custom-workspace", self.inventory)
         custom = custom_workspace.create({"source_id": "source-1", "destination_name": "lab-guest-test-2"})
@@ -58,7 +58,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_default_destination_name_collision_is_rejected(self):
         data = json.loads(self.inventory.read_text())
-        data["destinations"] = [{"vmid": 103, "name": "guest-DEST", "node": "pve", "status": "running"}]
+        data["destinations"] = [{"vmid": 103, "name": "guest", "node": "pve", "status": "running"}]
         self.inventory.write_text(json.dumps(data))
         with self.assertRaisesRegex(Conflict, "already exists"):
             self.workspace.create({"source_id": "source-1"})

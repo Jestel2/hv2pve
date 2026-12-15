@@ -165,7 +165,7 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaises(SafetyError):self.execute('authorize-cutover',scope='production',checks=list(CUTOVER_CHECKS))
         self.final_ready()
         with patch('hv2pve._pve') as remote:
-            with self.assertRaisesRegex(SafetyError,'rehearsal'):hv2pve.cmd_activate_production(SimpleNamespace(state=self.path))
+            with self.assertRaisesRegex(SafetyError,'isolated validation'):hv2pve.cmd_activate_production(SimpleNamespace(state=self.path))
             remote.assert_not_called()
 
     def test_identity_confirmation_and_final_sync_are_required_before_remote_start(self):
