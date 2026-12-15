@@ -37,7 +37,7 @@ try {
   assert.equal(await destinationName.inputValue(),'functional-guest-DEST');
   await destinationName.fill('functional-guest-custom');
   await page.getByRole('button',{name:'Create migration record',exact:true}).click();
-  await page.getByText('Migration created from observed inventory.',{exact:true}).waitFor();
+  await page.getByText('Migration record created. No VM operation has been started yet.',{exact:true}).waitFor();
   await page.getByRole('button',{name:'Inspect preflight',exact:true}).click();
   await page.getByRole('heading',{name:'Preflight report',exact:true}).waitFor();
   await page.getByText('Windows 11 requires at least 4 GiB startup RAM',{exact:true}).waitFor();
