@@ -73,9 +73,9 @@ try {
   assert.equal(accepted.size,1);
   // A durable job failure is reported inline even when it does not require recovery.
   mode='normal';await page.getByRole('button',{name:'Record isolated validation'}).click();
-  await panel.getByText('Record isolated validation · Queued',{exact:true}).waitFor();
+  await panel.getByText('Record destination checks · Queued',{exact:true}).waitFor();
   const validation=data.jobs[0];validation.status='FAILED';validation.error='Fixture: live guest verification failed';
-  await refresh();await panel.getByText('Record isolated validation · Failed',{exact:true}).waitFor();
+  await refresh();await panel.getByText('Record destination checks · Failed',{exact:true}).waitFor();
   await panel.getByText(validation.error,{exact:true}).waitFor();
   // Lost POST response: explicitly check the identical request ID and payload;
   // the accepted job is reused, never replaced with another VM operation.
