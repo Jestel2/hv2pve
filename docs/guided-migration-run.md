@@ -12,7 +12,11 @@ maps every exported source disk to one destination disk. Ambiguous or extra disk
 exports stop before seeding. Network settings are validated separately; the
 destination boots on the isolated test network while the source stays online.
 
-Application-consistent capture is selected by default. Review guest preparation,
+Capture consistency follows the selected guest profile. Application-consistent
+capture is preferred when supported. Linux profiles use crash-consistent capture
+with the current Hyper-V provider because it returned crash consistency for an
+application-consistent Linux request. The UI disables that unsupported choice,
+and the server rejects it from stale or direct clients. Review guest preparation,
 then Start migration. The server advances mechanical stages automatically and
 shows the next real operator decision. Closing the tab does not stop a running
 operation.
@@ -31,7 +35,7 @@ isolated is a validation result, not a production cutover.
 
 Keep live guest/workload verification distinct from permission to perform future
 work. Upfront authorization cannot attest that a not-yet-booted image has passed.
-Never silently select crash consistency after an application-consistency failure.
+Never silently change the requested consistency after a provider failure.
 
 ## Server ownership and recovery
 

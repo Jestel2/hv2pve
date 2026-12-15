@@ -6,16 +6,16 @@
     migration:Migration; job?:ConsoleJob; disabled:boolean;
     act:(action:string, extra?:object)=>Promise<void>;
   }=$props();
+  let profile=$derived(profiles.find(p=>p.id===migration.guest_profile));
   let policy=$state('pause');
   let scope=$state('isolated-rehearsal');
-  let consistency=$state('ApplicationConsistent');
+  let consistency=$state(profile?.family==='linux' ? 'CrashConsistent' : 'ApplicationConsistent');
   let preparationConfirmed=$state(false);
   let checks=$state<string[]>([]);
   let formKey='';
   let plan=$derived(job?.guided);
   let gate=$derived(plan?.steps[plan.cursor]?.gate);
   let preparation=$derived(['DISCOVERED','BASELINE_READY'].includes(migration.phase));
-  let profile=$derived(profiles.find(p=>p.id===migration.guest_profile));
   const gates:Record<string,{title:string;description:string;checks:[string,string][]}>={
     isolated:{title:'Check the destination copy',description:'Sign in and check the application on the isolated copy. Continue will stop it, synchronize newer source changes and boot the updated copy.',checks:[['guest-boot','Ordinary sign-in and boot work.'],['application','The application and its data are correct.']]},
     readiness:{title:'Review the latest copy',description:'This copy includes the latest verified sync. Check it before cutover; the source remains online until you approve downtime.',checks:[['source-normal','Source setup and ordinary sign-in are complete.'],['destination-signin','The synchronized destination signs in normally and preserves identity.'],['workload','The application and data on this image are correct.'],['network','Network mapping and duplicate-identity isolation are correct.'],['recovery','The source recovery point is retained and the rollback plan is understood.']]},
@@ -34,8 +34,8 @@
   let required=$derived(gate?gates[gate]?.checks||[]:preparation?(profile?.checks||[]).map(c=>[c,preparationText[c]||c.replaceAll('-',' ')]):[]);
   let startDisabled=$derived(disabled||!profile||(migration.phase==='DISCOVERED'&&!consistency)||(preparation&&!preparationConfirmed));
   $effect(()=>{
-    const key=`${migration.id}:${job?.id}:${plan?.cursor}`;
-    if(key!==formKey){formKey=key;checks=[];preparationConfirmed=false;}
+    const key=`${migration.id}:${migration.guest_profile || ''}:${job?.id}:${plan?.cursor}`;
+    if(key!==formKey){formKey=key;checks=[];preparationConfirmed=false;consistency=profile?.family==='linux' ? 'CrashConsistent' : 'ApplicationConsistent';}
   });
   function start(){return act('start-run',{confirm:migration.name,cutover_policy:policy,scope,...(migration.phase==='DISCOVERED'?{consistency}:{}),checks:preparationConfirmed?required.map(([id])=>id):[]});}
   function proceed(){return act('continue-run',{confirm:migration.name,run_id:job!.id,gate,checks});}
@@ -58,9 +58,9 @@
     <p class="flow-caption">The source stays online during copy and validation. The destination first boots on the isolated test network. You approve downtime before it moves to the configured cutover network; unqualified profiles require that network to be isolated.</p>
     {#if migration.phase==='DISCOVERED'}
       <label class="guided-consistency">Baseline consistency
-        <select aria-label="Guided capture consistency" bind:value={consistency}><option value="ApplicationConsistent">Application consistent</option><option value="CrashConsistent">Crash consistent</option></select>
+        <select aria-label="Guided capture type" bind:value={consistency}><option value="ApplicationConsistent" disabled={profile?.family==='linux'}>Application consistent{profile?.family==='linux' ? ' — unavailable for Linux' : ''}</option><option value="CrashConsistent">Crash consistent{profile?.family==='linux' ? ' — recommended' : ''}</option></select>
       </label>
-      <p class="flow-caption">Application-consistent capture is the default. If it fails, the run pauses; it never silently switches to crash consistency.</p>
+      <p class="flow-caption">{profile?.family==='linux' ? 'Crash-consistent capture is used for Linux with this Hyper-V provider. Check the destination after it boots.' : 'Application-consistent capture is preferred when the provider supports it. A rejected request is never silently downgraded.'}</p>
     {/if}
     {#if required.length}
       <details class="flow-details guided-preparation-details">
@@ -90,4 +90,4 @@
 {:else}
   <div class="running-operation" role="status"><progress aria-label="Guided migration running"></progress><p>The server is advancing through the plan. Your next checkpoint will appear here.</p></div>
 {/if}
-{#if plan}<p class="flow-caption">Downtime policy: {plan.cutover_policy==='automatic'?'Automatic cutover authorized at Start':'Pause for approval before source downtime'}.</p><details class="flow-details"><summary>Run checkpoints · {plan.cursor} of {plan.steps.length} complete</summary><ol class="guided-stages">{#each plan.steps as step,index}<li aria-current={index===plan.cursor?'step':undefined}><span>{index<plan.cursor?'✓':index===plan.cursor?'→':'·'} {step.action?actionLabel(step.action):gates[step.gate!]?.title}</span><small>{index<plan.cursor?'Complete':index===plan.cursor?job?.status==='WAITING'?'Your confirmation':'Current':'Upcoming'}</small></li>{/each}</ol></details>{/if}
+{#if plan}<details class="flow-details"><summary>More progress details · {plan.cursor} of {plan.steps.length} complete</summary><p>{plan.cutover_policy==='automatic'?'Downtime was approved when the migration started.':'The migration will pause before source downtime.'}</p><ol class="guided-stages">{#each plan.steps as step,index}<li aria-current={index===plan.cursor?'step':undefined}><span>{index<plan.cursor?'✓':index===plan.cursor?'→':'·'} {step.action?actionLabel(step.action):gates[step.gate!]?.title}</span><small>{index<plan.cursor?'Complete':index===plan.cursor?job?.status==='WAITING'?'Your confirmation':'Current':'Upcoming'}</small></li>{/each}</ol></details>{/if}

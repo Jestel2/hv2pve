@@ -31,7 +31,12 @@ The source-side `commit-sync.ps1` requires the exact new reference point ID befo
 
 ## Consistency
 
-Application-consistent reference points are preferred. Crash-consistent is an explicit fallback, not an invisible downgrade.
+Application-consistent reference points are preferred when the provider supports
+them. Crash-consistent capture is explicit and is never an invisible downgrade.
+The current nested Hyper-V provider returned consistency level 2 for an
+application-consistent Linux request, so Linux profiles now default to
+crash-consistent capture and reject an explicit application-consistent request.
+Other profiles retain the application-consistent default.
 
 ## WMI export path
 

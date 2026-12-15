@@ -139,9 +139,9 @@ try {
   await page.getByRole('textbox',{name:'Confirm failed capture source'}).fill(migration.name);
   await page.getByRole('button',{name:'Acknowledge failed capture'}).click();
   await page.getByRole('button',{name:'Capture baseline'}).waitFor();
-  assert.equal(await page.getByRole('combobox',{name:'Capture consistency'}).inputValue(),'');
+  assert.equal(await page.getByRole('combobox',{name:'Capture type'}).inputValue(),'');
   assert.equal(await page.getByRole('button',{name:'Capture baseline'}).isDisabled(),true);
-  await page.getByRole('combobox',{name:'Capture consistency'}).selectOption('CrashConsistent');
+  await page.getByRole('combobox',{name:'Capture type'}).selectOption('CrashConsistent');
   await page.getByRole('button',{name:'Capture baseline'}).click();
   assert.equal(requests.at(-1).consistency,'CrashConsistent');
   await page.getByRole('combobox',{name:'Migration guest profile'}).selectOption('rocky-linux');

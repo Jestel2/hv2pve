@@ -21,7 +21,7 @@ The project intentionally treats migration as a state machine rather than a one-
 ```text
 LIVE HYPER-V VM
       |
-      +--> RCT reference point / application-consistent baseline
+      +--> RCT reference point / profile-supported baseline capture
       |            |
       |            +--> seed Proxmox destination
       |                       |
