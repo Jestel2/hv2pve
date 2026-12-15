@@ -96,7 +96,7 @@
       <div class="phase-overview-heading"><strong>{w.completion || ['CLOSED', 'ROLLED_BACK', 'CUTOVER_COMPLETE'].includes(migration.phase) ? 'Migration complete' : currentStage || 'Ready to start'}</strong><span>{completedStages} of {w.steps.length} stages</span></div>
       <progress max={Math.max(w.steps.length, 1)} value={completedStages} aria-label="Completed migration stages"></progress>
       <details class="flow-details phase-details"><summary>View all migration stages</summary>
-        <ol class="phase-track">
+        <ol class="phase-track" aria-label="Migration phases">
           {#each w.steps as step, index}
             <li class:done={step.status === 'complete'} class:current={step.status === 'current'} class:skipped={step.status === 'not-run'} aria-current={step.status === 'current' ? 'step' : undefined}>
               <span class="phase-number" aria-hidden="true">{step.status === 'complete' ? '✓' : index + 1}</span>
