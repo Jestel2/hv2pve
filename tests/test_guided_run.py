@@ -167,12 +167,16 @@ class GuidedRunTests(unittest.TestCase):
         try:self.assertEqual(other.list()[0]['status'],'INTERRUPTED');self.assertTrue(other.list()[0]['recovery_required'])
         finally:other.close()
 
-    def test_fresh_plan_requires_preparation_and_explicit_consistency(self):
+    def test_fresh_linux_plan_defaults_to_crash_consistency_and_rejects_application_consistency(self):
         self.state.phase='DISCOVERED';self.state.save(self.path)
         with self.assertRaisesRegex(ValueError,'preparation'):self.start(consistency='CrashConsistent')
-        with self.assertRaisesRegex(ValueError,'consistency'):self.start(checks=list(PROFILES['rocky-linux'].checks))
-        record=self.start(checks=list(PROFILES['rocky-linux'].checks),consistency='CrashConsistent')
+        checks=list(PROFILES['rocky-linux'].checks)
+        with self.assertRaisesRegex(ValueError,'Linux profiles require crash-consistent'):
+            self.start(checks=checks,consistency='ApplicationConsistent')
+        record=self.start(checks=checks)
         self.assertEqual(self.actions[:5],['inspect-workflow','preflight','baseline','seed','test-start'])
+        baseline=next(step for step in record['guided']['steps'] if step.get('action')=='baseline')
+        self.assertEqual(baseline['consistency'],'CrashConsistent')
         self.assertEqual(record['status'],'WAITING')
 
     def test_unlinked_child_intent_blocks_recovery_dispatch(self):
