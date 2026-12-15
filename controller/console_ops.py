@@ -100,8 +100,15 @@ class ConsoleJobs:
         environment_action=action in {'discover','test-connections','prepare-source'}
         if environment_action and migration:raise ValueError('Environment job must not select a migration')
         state=None if environment_action else self.workspace.state(migration)
+        if action in {'baseline','start-run'} and state and not body.get('consistency'):
+            profile=PROFILES.get(state.source.get('guest_profile'))
+            if profile:
+                body['consistency']='CrashConsistent' if profile.family == 'linux' else 'ApplicationConsistent'
         if 'consistency' in body and action not in {'baseline','start-run'}:raise ValueError('Consistency is only used by baseline or run setup')
         if body.get('consistency','ApplicationConsistent') not in {'ApplicationConsistent','CrashConsistent'}:raise ValueError('Unknown consistency')
+        profile=PROFILES.get(state.source.get('guest_profile')) if state else None
+        if action in {'baseline','start-run'} and profile and profile.family == 'linux' and body.get('consistency') != 'CrashConsistent':
+            raise ValueError('Linux profiles require crash-consistent capture with this Hyper-V provider')
         if not isinstance(body.get('checks',[]),list) or any(not isinstance(c,str) for c in body.get('checks',[])):raise ValueError('Invalid preparation checks')
         permitted={'confirm':CONFIRMED|{'final-sync','resume-job','resolve-baseline-failure'}|guided_run.ACTIONS,'scope':{'authorize-cutover','start-run'},
                    'driver_iso':{'prepare-windows-hardware'},'catalog_sha256':{'install-windows-driver'},

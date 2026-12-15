@@ -39,7 +39,7 @@ try {
   });
   await page.goto(origin);await page.locator('.queue-row').first().click();
   await page.getByRole('button',{name:'Advanced migration controls',exact:true}).click();
-  const panel=page.getByRole('region',{name:'Current migration phase'});
+  const panel=page.getByRole('region',{name:'Current migration status'});
   const stop=()=>page.getByRole('button',{name:'Stop isolated test',exact:true});
   const refresh=()=>page.getByRole('button',{name:'Refresh data'}).click();
   await page.getByText('I verified ordinary sign-in and the destination boot.',{exact:true}).click();

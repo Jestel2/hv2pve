@@ -51,7 +51,7 @@ try {
   assert.equal(await start.isDisabled(),false);
   await page.locator('.guided-run-options > summary').click();
   await page.getByRole('combobox',{name:'Downtime approval'}).selectOption('automatic');
-  assert.equal(await page.getByRole('combobox',{name:'Guided capture consistency'}).count(),0);
+  assert.equal(await page.getByRole('combobox',{name:'Guided capture type'}).count(),0);
   await mkdir('../artifacts/ui',{recursive:true});
   await page.screenshot({path:'../artifacts/ui/guided-setup-desktop.png',fullPage:true});
   await start.click();assert.equal(requests[0].cutover_policy,'automatic');

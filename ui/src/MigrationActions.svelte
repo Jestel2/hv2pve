@@ -3,7 +3,10 @@
   import type { Migration, WorkspaceData, Submission } from './workspace-types';
   import ActionReceipt from './ActionReceipt.svelte';
   import GuidedMigration from './GuidedMigration.svelte';
+  import { actionLabel } from './action-labels';
   import profiles from './guest-profiles.json';
+  const defaultConsistency = (profileId: string | null | undefined) =>
+    profiles.find(profile => profile.id === profileId)?.family === 'linux' ? 'CrashConsistent' : 'ApplicationConsistent';
   let { migration, data, run, submit, submission, submitting=false, requestBusy=false, connectionError='', sessionExpired=false, refresh, retrySubmission }: {
     migration: Migration; data: WorkspaceData;
     submission?: Submission; submitting?: boolean; requestBusy?: boolean;
@@ -14,7 +17,7 @@
   } = $props();
   let advanced = $state(false);
   let guidedAvailable = $derived(['DISCOVERED','BASELINE_READY','SEEDED','TESTED','SYNCING'].includes(migration.phase));
-  let consistency = $state('ApplicationConsistent');
+  let consistency = $state(defaultConsistency(migration.guest_profile));
   let selectedProfile = $state('');
   let preparation = $state<string[]>([]);
   let checks = $state<string[]>([]);
@@ -32,7 +35,8 @@
   let w = $derived(migration.workflow);
   let completedStages = $derived((w?.steps || []).filter(step => step.status === 'complete').length);
   let currentStage = $derived((w?.steps || []).find(step => step.status === 'current')?.label);
-  let windows = $derived((migration.guest_profile || '').startsWith('windows'));
+  let profile = $derived(profiles.find(p => p.id === migration.guest_profile));
+  let windows = $derived(profile?.family === 'windows');
   let jobs = $derived((data.jobs || []).filter(j => j.migration_id === migration.id));
   let guided = $derived(jobs.find(j=>j.guided && j.status!=='CANCELLED'));
   let activeJob = $derived(jobs.find(j => ['QUEUED', 'RUNNING'].includes(j.status)));
@@ -47,11 +51,11 @@
   let guest = $derived(w?.guest_inspection);
   let guestPassed = $derived(!windows || (guest?.passed && guest.sequence === w?.sequence));
   let elapsed = $derived(activeJob ? Math.max(0, Math.floor((now - Date.parse(activeJob.started_at || activeJob.created_at)) / 1000)) : 0);
-  let title = $derived(activeJob?.stage || (recovery ? (rejection ? 'Choose how to recover this capture' : recovery.source_terminal_failure ? 'Capture failed' : 'Inspect before continuing') : w?.title || 'Migration operations'));
+  let title = $derived(activeJob ? actionLabel(activeJob.action) : (recovery ? (rejection ? 'Choose how to recover this capture' : recovery.source_terminal_failure ? 'Capture failed' : 'Inspect before continuing') : w?.title || 'Waiting for your action'));
   let status = $derived(submission?.state==='sending' ? 'Sending request' : connectionError || sessionExpired ? 'Status unavailable' : submission?.state==='uncertain' ? 'Check submission' : guided?.status==='WAITING' ? 'Waiting for your verification' : activeJob ? (activeJob.status==='QUEUED'?'Queued':'Running') : recovery ? 'Blocked' : ['CLOSED', 'ROLLED_BACK', 'CUTOVER_COMPLETE'].includes(migration.phase) ? 'Complete' : 'Waiting for your action');
   let preflightJob = $derived(jobs.find(j => j.action === 'preflight' && j.status === 'SUCCEEDED'));
   let preflight = $derived(preflightJob?.result);
-  let preflightSummary = $derived(preflight ? `Last live preflight · ${preflight.checks.filter((check:any) => check.passed).length}/${preflight.checks.length} passed` : 'No preflight report');
+  let preflightSummary = $derived(preflight ? `Source checks · ${preflight.checks.filter((check:any) => check.passed).length}/${preflight.checks.length} ready` : 'No source check yet');
   const cutoverChecks = [
     ['source-normal', 'The source has completed setup and ordinary sign-in.'],
     ['destination-signin', 'The latest isolated destination reaches ordinary sign-in and preserves the source identity.'],
@@ -67,11 +71,11 @@
   // Polling preserves partly completed forms. Authoritative phase changes reset
   // attestations so a previous boot's confirmation cannot approve the next one.
   $effect(() => {
-    const key = `${migration.id}:${migration.phase}:${w?.sequence}:${w?.source_stopped_at}:${w?.final_sync_at}:${w?.destination_started_at}:${rejectedBaseline}`;
+    const key = `${migration.id}:${migration.phase}:${migration.guest_profile || ''}:${w?.sequence}:${w?.source_stopped_at}:${w?.final_sync_at}:${w?.destination_started_at}:${rejectedBaseline}`;
     if (key !== formKey) {
       formKey = key; checks = []; preparation = []; confirm = ''; boot = false; application = false; retainWrites = false;
       driverIso = w?.driver_iso || ''; catalog = '';
-      consistency = rejectedBaseline ? '' : 'ApplicationConsistent'; selectedProfile = migration.guest_profile || '';
+      consistency = rejectedBaseline ? '' : defaultConsistency(migration.guest_profile); selectedProfile = migration.guest_profile || '';
     }
   });
   // Passing checks stay out of the way; a failed check opens the details so the
@@ -91,38 +95,23 @@
 </script>
 
 <div class="migration-flow">
-  {#if w}
-    <section class="phase-overview" aria-label="Migration progress">
-      <div class="phase-overview-heading"><strong>{w.completion || ['CLOSED', 'ROLLED_BACK', 'CUTOVER_COMPLETE'].includes(migration.phase) ? 'Migration complete' : currentStage || 'Ready to start'}</strong><span>{completedStages} of {w.steps.length} stages</span></div>
-      <progress max={Math.max(w.steps.length, 1)} value={completedStages} aria-label="Completed migration stages"></progress>
-      <details class="flow-details phase-details"><summary>View all migration stages</summary>
-        <ol class="phase-track" aria-label="Migration phases">
-          {#each w.steps as step, index}
-            <li class:done={step.status === 'complete'} class:current={step.status === 'current'} class:skipped={step.status === 'not-run'} aria-current={step.status === 'current' ? 'step' : undefined}>
-              <span class="phase-number" aria-hidden="true">{step.status === 'complete' ? '✓' : index + 1}</span>
-              <span>{step.label}<small>{step.status === 'complete' ? 'Verified' : step.status === 'not-run' ? 'Not run' : step.status === 'current' ? 'Current phase' : 'Upcoming'}</small></span>
-            </li>
-          {/each}
-        </ol>
-      </details>
-    </section>
-  {/if}
-  <section class="current-operation" aria-label="Current migration phase" aria-busy={submission?.state==='sending'}>
-    <div class="operation-heading"><div><div class="eyebrow">{w?.scope === 'production' ? 'PRODUCTION MIGRATION' : 'SOURCE → DESTINATION'}</div><h3>{title}</h3></div><span class="flow-status" class:running={Boolean(activeJob)} class:blocked class:complete={status === 'Complete'}>{status}</span></div>
+  {#if w}<details class="flow-details phase-details"><summary>Migration progress <span class="detail-state">{completedStages} of {w.steps.length} complete</span></summary><ol class="phase-track" aria-label="Migration phases">{#each w.steps as step, index}<li class:done={step.status === 'complete'} class:current={step.status === 'current'} class:skipped={step.status === 'not-run'} aria-current={step.status === 'current' ? 'step' : undefined}><span class="phase-number" aria-hidden="true">{step.status === 'complete' ? '✓' : index + 1}</span><span>{step.label}<small>{step.status === 'complete' ? 'Complete' : step.status === 'not-run' ? 'Not run' : step.status === 'current' ? 'Current' : 'Next'}</small></span></li>{/each}</ol></details>{/if}
+  <section class="current-operation" aria-label="Current migration status" aria-busy={submission?.state==='sending'}>
+    <div class="operation-heading"><div><div class="eyebrow">CURRENT STATUS</div><h3>{title}</h3></div><span class="flow-status" class:running={Boolean(activeJob)} class:blocked class:complete={status === 'Complete'}>{status}</span></div>
     <ActionReceipt {submission} jobs={receiptJobs} disabled={requestBusy||submitting||sessionExpired} retry={() => run(() => retrySubmission(migration.id))}/>
     {#if connectionError || sessionExpired}<div class="action-receipt receipt-error" role="alert"><strong>{sessionExpired?'Sign in required':'Status updates unavailable'}</strong><p>{sessionExpired?'Your session expired. Sign in again to see current progress.':connectionError}</p>{#if sessionExpired}<a class="secondary" href="/">Sign in again</a>{:else}<button class="secondary" disabled={requestBusy||submitting} onclick={() => run(refresh)}>Refresh status</button>{/if}</div>{/if}
-    {#if w}<div class="operation-facts"><span>Source <strong>{w.source_state}</strong></span><span>Destination <strong>{migration.destination_vmid ? `VM ${migration.destination_vmid} · ${w.destination_powered_on ? 'running' : 'stopped'}` : 'Not created'}</strong></span><span>Verified sync <strong>{w.sequence}</strong></span></div><p class="flow-caption">Recorded controller state · {date(migration.updated_at)}</p>{/if}
+    {#if w}<div class="operation-facts"><span>Source <strong>{w.source_state}</strong></span><span>Destination <strong>{migration.destination_vmid ? `VM ${migration.destination_vmid} · ${w.destination_powered_on ? 'running' : 'stopped'}` : 'Not created'}</strong></span><span>Last sync <strong>{w.sequence || 'None'}</strong></span></div><p class="flow-caption">Last updated {date(migration.updated_at)}. This page refreshes automatically.</p>{/if}
     {#if !recovery && (guided || (!advanced && guidedAvailable))}
       <GuidedMigration {migration} job={guided} disabled={disabled || (!guided && migration.storage?.passed===false)} {act}/>
     {:else if activeJob}
       <div class="running-operation" role="status" aria-live="polite"><progress aria-label="Migration operation running"></progress><p>{Math.floor(elapsed / 60)}m {elapsed % 60}s elapsed · Checkpoints are saved as operations finish.</p></div><p>You can leave this page and return. The server owns the job.</p>
     {:else if recovery}
-      {#if rejection}<p>The provider could not produce the requested application-consistent baseline. Its rejected reference point is removed; the exported files and failure record are retained.</p><p>Acknowledge this failed attempt, then explicitly choose consistency for a new capture.</p>{:else}<p class="workspace-error">{recovery.error}</p><p>{recovery.source_terminal_failure ? 'This source task finished unsuccessfully. It cannot be resumed. Inspect it to check whether the failure can be safely acknowledged.' : 'Inspect the live state before resuming the same recorded job. Uncertain disk writes stay blocked and are never blindly repeated.'}</p>{/if}
+      {#if rejection}<p>The Hyper-V provider returned crash consistency for an application-consistent request. The failed attempt is retained and no destination was created.</p><p>{profile?.family === 'linux' ? 'This Linux profile defaults to crash-consistent capture. Review the capture type before starting again.' : 'Choose a capture type supported by the provider before starting again.'}</p>{:else}<p class="workspace-error">{recovery.error}</p><p>{recovery.source_terminal_failure ? 'This source task finished unsuccessfully. It cannot be resumed. Inspect it to check whether the failure can be safely acknowledged.' : 'Inspect the live state before resuming the same recorded job. Uncertain disk writes stay blocked and are never blindly repeated.'}</p>{/if}
       <button class="secondary" disabled={globallyBusy} onclick={() => act('inspect-recovery', {recovery_job: recovery!.id})}>Inspect interrupted job</button>
       {#if rejection}<label class="confirm-name">Confirm source name<input aria-label="Confirm failed capture source" bind:value={confirm} autocomplete="off" placeholder={migration.name}/></label><button class="primary" disabled={globallyBusy || !named} onclick={() => confirmed('resolve-baseline-failure', {recovery_job: recovery!.id})}>Acknowledge failed capture</button><details class="flow-details"><summary>Technical failure details</summary><p>{recovery.error}</p></details>
       {:else if recovery.recovery_inspected_at && recovery.resumable}<label class="confirm-name">Confirm source name<input aria-label="Confirm recovery source" bind:value={confirm} autocomplete="off" placeholder={migration.name}/></label><button class="primary" disabled={globallyBusy || !named} onclick={() => confirmed('resume-job', {recovery_job: recovery!.id})}>Resume verified checkpoints</button>{/if}
     {:else if migration.phase === 'DISCOVERED'}
-      <p>Run live preflight, then capture a frozen source image. Transfer and verification must finish before a destination can be created.</p><div class="flow-actions"><button class="secondary" disabled={disabled} onclick={() => act('preflight')}>Run live preflight</button><label>Capture consistency<select aria-label="Capture consistency" bind:value={consistency}><option value="" disabled>Choose consistency</option><option value="ApplicationConsistent">Application consistent</option><option value="CrashConsistent">Crash consistent</option></select></label><button class="primary" disabled={disabled || !consistency || !w?.checkpoints.preflight?.passed} onclick={() => act('baseline', {consistency})}>Capture baseline</button></div><p class="flow-caption">{consistency === 'CrashConsistent' ? 'Crash consistency captures disk state without proving application quiescence. Validate the recovered guest and workload.' : 'Application consistency requires provider and guest support. A failed capture is never silently downgraded.'}</p>{#if rejectedBaseline}<p class="flow-caption">The previous failed attempt is retained. This will create a separate capture; choose consistency explicitly.</p>{/if}
+      <p>Check the source, then capture its baseline. Transfer and verification happen after you start.</p><div class="flow-actions"><button class="secondary" disabled={disabled} onclick={() => act('preflight')}>Check source</button><label>Capture type<select aria-label="Capture type" bind:value={consistency}><option value="" disabled>Choose capture type</option><option value="ApplicationConsistent" disabled={profile?.family==='linux'}>Application consistent{profile?.family==='linux' ? ' — unavailable for Linux' : ''}</option><option value="CrashConsistent">Crash consistent{profile?.family==='linux' ? ' — recommended' : ''}</option></select></label><button class="primary" disabled={disabled || !consistency || !w?.checkpoints.preflight?.passed} onclick={() => act('baseline', {consistency})}>Capture baseline</button></div><p class="flow-caption">{consistency === 'CrashConsistent' ? 'The copy uses the disk as-is. Check the destination after it boots.' : 'The source will be quiesced before the baseline is captured.'}</p>{#if rejectedBaseline}<p class="flow-caption">The previous attempt was kept. Choose the capture type before trying again.</p>{/if}
     {:else if migration.phase === 'BASELINE_READY'}
       <p>The baseline is recorded. Confirm source preparation before creating the isolated destination.</p><fieldset class="checkpoint-checks"><legend>Preparation checkpoint</legend>{#each profiles.find(p => p.id === migration.guest_profile)?.checks || [] as check}<label><input type="checkbox" value={check} bind:group={preparation}/>{check.replaceAll('-', ' ')}</label>{/each}</fieldset><button class="primary" disabled={disabled || !migration.guest_profile || preparation.length !== profiles.find(p => p.id === migration.guest_profile)?.checks.length} onclick={() => act('seed', {checks: preparation})}>Create isolated destination</button>
     {:else if migration.phase === 'SEEDED'}
@@ -160,7 +149,7 @@
     </details>
   {/if}
   {#if w?.legacy_rehearsal_available && !w.completion}<details class="flow-details"><summary>Reconcile completed lab record</summary><p>Import the retained matching validation receipt after checking its disk proof, snapshots and live closing state. This grants no production qualification.</p><label class="confirm-name">Confirm source name<input aria-label="Confirm legacy migration import" bind:value={confirm} placeholder={migration.name} autocomplete="off"/></label><button class="secondary" disabled={disabled || !named} onclick={() => confirmed('import-rehearsal')}>Import verified validation result</button></details>{/if}
-  <details class="flow-details evidence-details" bind:open={evidenceOpen}><summary>Diagnostics & run history <span class="detail-state">{preflightSummary} · {jobs.length} jobs</span></summary><div class="flow-actions"><button class="secondary" disabled={globallyBusy} onclick={() => act('preflight')}>Run live preflight</button><button class="secondary" disabled={globallyBusy} onclick={() => act('inspect-workflow')}>Inspect current VM state</button></div>
+  <details class="flow-details evidence-details" bind:open={evidenceOpen}><summary>Details and history <span class="detail-state">{preflightSummary} · {jobs.length} recorded</span></summary><div class="flow-actions"><button class="secondary" disabled={globallyBusy} onclick={() => act('preflight')}>Check source</button><button class="secondary" disabled={globallyBusy} onclick={() => act('inspect-workflow')}>Refresh VM status</button></div>
     {#if preflight}<div class="preflight-report">{#each preflight.checks as check}<div class="gate"><span class:passed={check.passed} class="gate-icon">{check.passed ? '✓' : '—'}</span><div><strong>{check.name}</strong><p>{check.detail}</p></div></div>{/each}</div>{/if}
     {#if w?.completion}<p><strong>{w.completion.outcome.replaceAll('_', ' ')}</strong> · {w.completion.scope} · {date(w.completion.completed_at)}</p>{/if}
     {#each Object.entries(w?.checkpoints || {}) as [name, checkpoint]}<p class="checkpoint-record"><span>{checkpoint.passed === false ? '—' : '✓'} {name.replaceAll('-', ' ')}{checkpoint.passed === false ? ' · Needs attention' : ''}</span><time>{date(checkpoint.at)}</time></p>{/each}

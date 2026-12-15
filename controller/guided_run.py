@@ -41,8 +41,15 @@ def make_plan(state, body):
             raise ValueError('Confirm the source preparation checks before starting')
     elif body.get('checks'):
         raise ValueError('Existing destination preparation is retained; no new preparation attestation is needed')
-    if state.phase == 'DISCOVERED' and body.get('consistency') not in {'ApplicationConsistent', 'CrashConsistent'}:
-        raise ValueError('Choose baseline consistency explicitly')
+    if state.phase == 'DISCOVERED':
+        consistency = body.get('consistency')
+        if consistency is None:
+            consistency = 'CrashConsistent' if PROFILES[profile].family == 'linux' else 'ApplicationConsistent'
+            body['consistency'] = consistency
+        if consistency not in {'ApplicationConsistent', 'CrashConsistent'}:
+            raise ValueError('Choose a supported capture type')
+        if PROFILES[profile].family == 'linux' and consistency != 'CrashConsistent':
+            raise ValueError('Linux profiles require crash-consistent capture with this Hyper-V provider')
     steps = []
     def action(name, **extra): steps.append({'action': name, **extra})
     def gate(name): steps.append({'gate': name})
