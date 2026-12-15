@@ -567,7 +567,7 @@ class ConsoleJobs:
                     self.stage(record,'Importing and verifying destination disk')
                     args=['seed','--state',state_path,'--storage',environment['storage'],'--test-vnet',environment['test_vnet'],
                           '--production-vnet',environment['production_vnet'],'--export-root',case/'seed','--staging-root',settings['staging_root'],
-                          '--guest-profile',profile,'--destination-name',state.destination.get('name') or (state.source['vm_name']+'-DEST'),
+                          '--guest-profile',profile,'--destination-name',state.destination.get('name') or state.source['vm_name'],
                           '--keep-failed-vm',*self.remote_flags(connection)]
                     for check in sorted(checks):args+=['--confirm-guest-check',check]
                     result={'output':self.cli(*args)}

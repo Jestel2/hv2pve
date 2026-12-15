@@ -46,11 +46,11 @@ try {
   });
   await page.goto(origin);await page.locator('.queue-row').first().click();
   assert.equal(await page.getByRole('button',{name:'Stop isolated test',exact:true}).count(),0);
-  const start=page.getByRole('button',{name:'Continue guided migration',exact:true});
-  assert.equal(await page.getByText('No guided job has been submitted for this migration.',{exact:true}).count(),1);
+  const start=page.getByRole('button',{name:'Continue migration',exact:true});
+  assert.equal(await page.getByText('No migration work has started yet.',{exact:true}).count(),1);
   assert.equal(await start.isDisabled(),false);
   await page.locator('.guided-run-options > summary').click();
-  await page.getByRole('combobox',{name:'Downtime policy'}).selectOption('automatic');
+  await page.getByRole('combobox',{name:'Downtime approval'}).selectOption('automatic');
   assert.equal(await page.getByRole('combobox',{name:'Guided capture consistency'}).count(),0);
   await mkdir('../artifacts/ui',{recursive:true});
   await page.screenshot({path:'../artifacts/ui/guided-setup-desktop.png',fullPage:true});
@@ -62,7 +62,7 @@ try {
   await page.reload();await page.locator('.queue-row').first().click();
   assert.equal(await page.getByRole('button',{name:'Confirm checks and continue',exact:true}).isDisabled(),true);
   for(let gate=0;gate<2;gate++){
-    await page.getByRole('heading',{name:gate===0?'Verify the isolated guest':'Verify the synchronized guest',level:4,exact:true}).waitFor();
+    await page.getByRole('heading',{name:gate===0?'Check the destination copy':'Review the latest copy',level:4,exact:true}).waitFor();
     for(const box of await page.getByRole('group',{name:'Confirm this checkpoint'}).getByRole('checkbox').all())await box.check();
     await page.getByRole('button',{name:'Confirm checks and continue',exact:true}).click();
   }
@@ -79,10 +79,10 @@ try {
   data.jobs=[];migration.phase='SEEDED';w.sequence=0;
   await page.reload();await page.locator('.queue-row').first().click();
   await page.locator('.guided-run-options > summary').click();
-  assert.equal(await page.getByRole('combobox',{name:'Downtime policy'}).inputValue(),'pause');
+  assert.equal(await page.getByRole('combobox',{name:'Downtime approval'}).inputValue(),'pause');
   await start.click();
   for(let gate=0;gate<2;gate++){
-    await page.getByRole('heading',{name:gate===0?'Verify the isolated guest':'Verify the synchronized guest',level:4,exact:true}).waitFor();
+    await page.getByRole('heading',{name:gate===0?'Check the destination copy':'Review the latest copy',level:4,exact:true}).waitFor();
     for(const box of await page.getByRole('group',{name:'Confirm this checkpoint'}).getByRole('checkbox').all())await box.check();
     await page.getByRole('button',{name:'Confirm checks and continue',exact:true}).click();
   }

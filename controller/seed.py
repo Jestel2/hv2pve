@@ -63,6 +63,11 @@ def resolve_exported_disks(state: MigrationState, export_root: str | Path | None
             "checkpoint chains must be flattened into standalone VHD/VHDX disks "
             "before destination seeding; do not import a matching parent alone"
         )
+    if len(candidates) != len(source_disks):
+        raise ValueError(
+            f"one-to-one disk mapping requires exactly {len(source_disks)} exported disks; "
+            f"found {len(candidates)}"
+        )
 
     resolved: list[ExportedDisk] = []
     used: set[Path] = set()
@@ -101,6 +106,8 @@ def resolve_exported_disks(state: MigrationState, export_root: str | Path | None
                 controller_location=_field(disk, "ControllerLocation", "controller_location"),
             )
         )
+    if len(used) != len(candidates):
+        raise ValueError("not every exported disk maps to exactly one source disk")
     return resolved
 
 

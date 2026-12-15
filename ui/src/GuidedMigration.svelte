@@ -8,7 +8,7 @@
   }=$props();
   let policy=$state('pause');
   let scope=$state('isolated-rehearsal');
-  let consistency=$state('');
+  let consistency=$state('ApplicationConsistent');
   let preparationConfirmed=$state(false);
   let checks=$state<string[]>([]);
   let formKey='';
@@ -17,8 +17,8 @@
   let preparation=$derived(['DISCOVERED','BASELINE_READY'].includes(migration.phase));
   let profile=$derived(profiles.find(p=>p.id===migration.guest_profile));
   const gates:Record<string,{title:string;description:string;checks:[string,string][]}>={
-    isolated:{title:'Verify the isolated guest',description:'Sign in and test the application. Continue will stop the test VM, save your checks, synchronize changes and boot the updated image.',checks:[['guest-boot','Ordinary sign-in and boot work.'],['application','The application and its data are correct.']]},
-    readiness:{title:'Verify the synchronized guest',description:'This is the latest synchronized image. Continue will stop the isolated VM and follow your chosen downtime policy.',checks:[['source-normal','Source setup and ordinary sign-in are complete.'],['destination-signin','The synchronized destination signs in normally and preserves identity.'],['workload','The application and data on this image are correct.'],['network','Network mapping and duplicate-identity isolation are correct.'],['recovery','The source recovery point is retained and the rollback plan is understood.']]},
+    isolated:{title:'Check the destination copy',description:'Sign in and check the application on the isolated copy. Continue will stop it, synchronize newer source changes and boot the updated copy.',checks:[['guest-boot','Ordinary sign-in and boot work.'],['application','The application and its data are correct.']]},
+    readiness:{title:'Review the latest copy',description:'This copy includes the latest verified sync. Check it before cutover; the source remains online until you approve downtime.',checks:[['source-normal','Source setup and ordinary sign-in are complete.'],['destination-signin','The synchronized destination signs in normally and preserves identity.'],['workload','The application and data on this image are correct.'],['network','Network mapping and duplicate-identity isolation are correct.'],['recovery','The source recovery point is retained and the rollback plan is understood.']]},
     downtime:{title:'Ready for source downtime',description:'Continuing authorizes source shutdown, final synchronization and destination activation. The server will carry out these steps in order.',checks:[['authorize-downtime','Begin source downtime and cut over now.']]},
     destination:{title:'Verify the migrated destination',description:'The source is off. Verify the destination, then finish the migration. Recovery snapshots and both VM records are retained.',checks:[['signin','Ordinary sign-in reaches a usable desktop.'],['workload','The application and its data are correct.'],['network','Network connectivity and machine identity are correct.']]},
   };
@@ -43,15 +43,24 @@
 
 {#if !job}
   <div class="guided-setup">
-    <div class="guided-setup-heading"><h4>{migration.phase==='DISCOVERED'?'Guided migration':'Guided continuation'}</h4>
-      <p>We’ll capture the source and build an isolated copy. You verify the guest before any source downtime.</p>
-      <p class="guided-idle-status" role="status">No guided job has been submitted for this migration.</p>
+    <div class="guided-setup-heading"><h4>{migration.phase==='DISCOVERED'?'Set up migration':'Continue migration'}</h4>
+      <p>One source VM maps to one Proxmox VM. The destination keeps the vCPU count, startup RAM, generation and every source disk. The disks map one-to-one; network settings are checked separately.</p>
+      <p class="guided-idle-status" role="status">No migration work has started yet.</p>
     </div>
+    <div class="guided-route" aria-label="Source to destination mapping">
+      <div><small>HYPER-V SOURCE</small><strong>{migration.name}</strong></div><span aria-hidden="true">→</span>
+      <div><small>PROXMOX DESTINATION</small><strong>{migration.destination_name || migration.name}</strong></div>
+    </div>
+    <div class="guided-shape" aria-label="Destination VM configuration">
+      <span>{migration.processor_count} vCPU</span><span>{(migration.memory_startup_bytes / 1073741824).toFixed(1)} GiB RAM</span>
+      <span>Generation {migration.generation}</span><span>{migration.disk_count} source {migration.disk_count === 1 ? 'disk' : 'disks'} → {migration.disk_count} destination {migration.disk_count === 1 ? 'disk' : 'disks'}</span>
+    </div>
+    <p class="flow-caption">The source stays online during copy and validation. The destination first boots on the isolated test network. You approve downtime before it moves to the configured cutover network; unqualified profiles require that network to be isolated.</p>
     {#if migration.phase==='DISCOVERED'}
       <label class="guided-consistency">Baseline consistency
-        <select aria-label="Guided capture consistency" bind:value={consistency}><option value="" disabled>Choose consistency</option><option value="ApplicationConsistent">Application consistent</option><option value="CrashConsistent">Crash consistent</option></select>
+        <select aria-label="Guided capture consistency" bind:value={consistency}><option value="ApplicationConsistent">Application consistent</option><option value="CrashConsistent">Crash consistent</option></select>
       </label>
-      <p class="flow-caption">Application-consistent capture is attempted first. If it fails, the run pauses; it never silently downgrades.</p>
+      <p class="flow-caption">Application-consistent capture is the default. If it fails, the run pauses; it never silently switches to crash consistency.</p>
     {/if}
     {#if required.length}
       <details class="flow-details guided-preparation-details">
@@ -60,13 +69,13 @@
       </details>
       <label class="checkpoint-label guided-preparation-confirm"><input type="checkbox" bind:checked={preparationConfirmed}/><span>I completed these preparation checks for <strong>{migration.name}</strong>.</span></label>
     {/if}
-    <details class="flow-details guided-run-options"><summary>{scope==='isolated-rehearsal'?'Isolated rehearsal':'Production migration'} · {policy==='pause'?'Pause before downtime':'Automatic downtime'} · Options</summary>
-      <label>Network scope<select aria-label="Guided network scope" bind:value={scope}><option value="isolated-rehearsal">Isolated rehearsal</option><option value="production" disabled={!migration.workflow?.production_qualified}>Production migration{!migration.workflow?.production_qualified?' — qualification required':''}</option></select></label>
-      <label>Source downtime<select aria-label="Downtime policy" bind:value={policy}><option value="pause">Ask before source downtime</option><option value="automatic">Authorize downtime at start</option></select></label>
-      <p class="flow-caption">The default keeps the destination isolated and pauses before shutting down the source. Automatic downtime can be selected only when that is intended.</p>
+    <details class="flow-details guided-run-options"><summary>Cutover options · {policy==='pause'?'Ask before downtime':'Downtime authorized at start'}</summary>
+      {#if migration.workflow?.production_qualified}<label>Network scope<select aria-label="Guided network scope" bind:value={scope}><option value="isolated-rehearsal">Finish on isolated network</option><option value="production">Move destination to production network</option></select></label>{:else}<p class="flow-caption">This guest profile is not production-qualified, so the destination will remain on the isolated network.</p>{/if}
+      <label>Downtime approval<select aria-label="Downtime policy" bind:value={policy}><option value="pause">Pause and ask before shutting down source</option><option value="automatic">Authorize downtime at start</option></select></label>
+      <p class="flow-caption">Default: stop at the cutover checkpoint and ask before source shutdown.</p>
     </details>
     {#if required.length && !preparationConfirmed}<p class="guided-start-hint">Open Guest preparation to review the requirements before starting.</p>{/if}
-    <button class="primary guided-start-button" disabled={startDisabled} onclick={start}>{migration.phase==='DISCOVERED'?(scope==='isolated-rehearsal'?'Start isolated rehearsal':'Start production migration'):'Continue guided migration'}</button>
+    <button class="primary guided-start-button" disabled={startDisabled} onclick={start}>{migration.phase==='DISCOVERED'?'Start migration':'Continue migration'}</button>
   </div>
 {:else if job.status==='WAITING' && gate}
   <div class="guided-checkpoint">

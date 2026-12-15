@@ -16,7 +16,7 @@ def require_isolated_test(state: MigrationState) -> None:
 
 def require_cutover_ready(state: MigrationState) -> None:
     if state.destination.get("guest_qualification") == "unqualified":
-        raise SafetyError("selected guest profile is not production-qualified; isolated rehearsal only")
+        raise SafetyError("selected guest profile is not production-qualified; isolated validation only")
     require_isolated_test(state)
     if not state.validation.get("last_sync_verified"):
         raise SafetyError("latest synchronization has not been verified")

@@ -79,3 +79,12 @@ button.brand{border:0;background:none}button.brand:hover{opacity:.85}
   .phase-overview-heading span { white-space: normal; }
   .guided-run-options>summary { display: block; }
 }
+
+.guided-route { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:12px; padding:13px 15px; border:1px solid var(--line); border-radius:7px; background:var(--surface-muted); }
+.guided-route>div { min-width:0; }
+.guided-route small { display:block; margin-bottom:5px; color:var(--muted); font-size:9px; letter-spacing:.7px; }
+.guided-route strong { display:block; overflow-wrap:anywhere; font-size:12px; font-weight:600; }
+.guided-route>span { color:var(--text-muted); font-size:20px; }
+.guided-shape { display:flex; flex-wrap:wrap; gap:7px; }
+.guided-shape span { padding:5px 8px; border:1px solid var(--line); border-radius:5px; color:var(--text-secondary); background:var(--surface); font-size:10px; }
+@media(max-width:520px) { .guided-route { gap:8px; padding:11px; } .guided-route strong { font-size:11px; } .guided-shape { gap:5px; } }

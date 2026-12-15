@@ -48,7 +48,7 @@
     },
     {
       "vmid": 103,
-      "name": "example-guest-DEST",
+      "name": "example-guest",
       "node": "pve-example",
       "status": "running",
       "maxcpu": 2,
@@ -76,7 +76,7 @@
     "source_platform": "Hyper-V",
     "source_host": "hyperv.example.invalid",
     "source_network": "source-example",
-    "destination_name": "example-guest-DEST",
+    "destination_name": "example-guest",
     "destination_node": "pve-example",
     "destination_vmid": 103,
     "destination_storage": "example-storage",

@@ -158,7 +158,9 @@ class Workspace:
             if len(candidates) != 1:
                 raise ValueError("Select exactly one observed source VM")
             source = candidates[0]
-            default_name = str(source.get("name") or f"hv2pve-{str(source['id'])[:8]}") + "-DEST"
+            # Keep the source identity as the destination default: this is a
+            # one-VM-to-one-VM migration, and Proxmox has its own VM namespace.
+            default_name = str(source.get("name") or f"hv2pve-{str(source['id'])[:8]}")
             destination_name = str(payload.get("destination_name") or default_name).strip()
             if len(destination_name) > 100 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", destination_name):
                 raise ValueError("Destination name must be 1-100 letters, digits, dots, underscores or hyphens and start with a letter or digit")
@@ -197,7 +199,7 @@ class Workspace:
             fresh = False
         check("Inventory freshness", fresh, "Observation must be no more than five minutes old; refresh the collector before execution")
         check("Disk inventory", bool(state.source.get("disks")), "At least one source disk is required")
-        destination_name = state.destination.get("name") or (str(state.source.get("vm_name") or "") + "-DEST")
+        destination_name = state.destination.get("name") or str(state.source.get("vm_name") or "")
         same_name = [vm for vm in inventory["destinations"] if vm.get("name") == destination_name]
         allocated_vmid = state.destination.get("proxmox_vmid")
         if allocated_vmid is None:
