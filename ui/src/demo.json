@@ -1,0 +1,91 @@
+{
+  "checked_at": "2000-01-01T00:00:00Z",
+  "validation": {
+    "mode": "native-rct",
+    "vmid": 103,
+    "volume": "example-storage:vm-103-disk-1",
+    "captures": [
+      {
+        "sequence": 2,
+        "ranges": 96,
+        "bytes_written": 30998528,
+        "full_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "payload_sequence": 4248,
+        "reference_to": "example-reference-1"
+      },
+      {
+        "sequence": 3,
+        "ranges": 58,
+        "bytes_written": 9633792,
+        "full_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "payload_sequence": 4306,
+        "reference_to": "example-reference-2"
+      },
+      {
+        "sequence": 4,
+        "ranges": 52,
+        "bytes_written": 3768320,
+        "full_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "payload_sequence": 4359,
+        "reference_to": "example-reference-3"
+      }
+    ],
+    "all_full_digests_match": true,
+    "truncated_staging_rejected_before_target_open": true,
+    "exact_replay_verified": true,
+    "latest_isolated_boot_verified": true,
+    "source_stopped": false,
+    "production_cutover": false
+  },
+  "vms": [
+    {
+      "vmid": 100,
+      "name": "hyperv.example.invalid",
+      "node": "pve-example",
+      "status": "running",
+      "maxcpu": 4,
+      "maxmem": 8589934592
+    },
+    {
+      "vmid": 103,
+      "name": "example-guest",
+      "node": "pve-example",
+      "status": "running",
+      "maxcpu": 2,
+      "maxmem": 2147483648
+    },
+    {
+      "vmid": 104,
+      "name": "appliance.example.invalid",
+      "node": "pve-example",
+      "status": "running",
+      "maxcpu": 4,
+      "maxmem": 4294967296
+    }
+  ],
+  "environment": {
+    "name": "Demonstration",
+    "description": "Synthetic data only"
+  },
+  "migration": {
+    "name": "example-guest",
+    "guest_os": "Linux",
+    "vcpus": 2,
+    "memory_gib": 2,
+    "disk_gib": 16,
+    "source_platform": "Hyper-V",
+    "source_host": "hyperv.example.invalid",
+    "source_network": "source-example",
+    "destination_name": "example-guest",
+    "destination_node": "pve-example",
+    "destination_vmid": 103,
+    "destination_storage": "example-storage",
+    "destination_network": "isolated-example"
+  },
+  "roles": {
+    "100": "Example Hyper-V host",
+    "103": "Isolated destination",
+    "104": "Migration appliance"
+  },
+  "synthetic": true
+}

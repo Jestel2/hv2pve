@@ -12,10 +12,10 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot '..\HyperV2PVE.psm1') -Force
 
 $vmInfo = Get-HV2PVEVMInfo -VMName $VMName
-$rp = New-HV2PVERctReferencePoint -VMName $VMName -Consistency $Consistency -Confirm:$false
 $exportRoot = Join-Path $DestinationPath $MigrationId
-New-Item -ItemType Directory -Path $exportRoot -Force | Out-Null
-$export = Export-HV2PVEReferencePoint -ReferencePointInstanceID $rp.InstanceID -DestinationPath $exportRoot -Confirm:$false
+$rp = New-HV2PVERctReferencePoint -VMName $VMName -Consistency $Consistency -ExportPath $exportRoot -Confirm:$false
+$export = $rp.Export
+$rp.PSObject.Properties.Remove('Export')
 
 $state = [ordered]@{
     schema_version = 2
@@ -34,7 +34,7 @@ $state = [ordered]@{
         networks = $vmInfo.Networks
     }
     baseline = [ordered]@{
-        mode = 'rct-reference-point-export'
+        mode = 'recovery-checkpoint-export'
         export_root = $export.DestinationPath
         files = $export.Files
         reference_point = $rp

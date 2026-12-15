@@ -147,7 +147,9 @@ if ($ComputerName -in $localNames -or $cimSession) {
         else {
             Get-CimClass -Namespace 'root/virtualization/v2' -ClassName 'Msvm_VirtualSystemReferencePointService' -ErrorAction Stop
         }
-        if ($rpClass.CimClassMethods.ContainsKey('CreateReferencePoint')) {
+        # CimClassMethods is a CIM method collection, not a dictionary.
+        $referencePointMethods = @($rpClass.CimClassMethods | ForEach-Object { $_.Name })
+        if ($referencePointMethods -contains 'CreateReferencePoint') {
             Add-Check -Name 'WMI CreateReferencePoint' -Status PASS -Detail 'Msvm_VirtualSystemReferencePointService.CreateReferencePoint is available.'
         }
         else {
@@ -165,7 +167,8 @@ if ($ComputerName -in $localNames -or $cimSession) {
         else {
             Get-CimClass -Namespace 'root/virtualization/v2' -ClassName 'Msvm_ImageManagementService' -ErrorAction Stop
         }
-        if ($imageClass.CimClassMethods.ContainsKey('GetVirtualDiskChanges')) {
+        $imageManagementMethods = @($imageClass.CimClassMethods | ForEach-Object { $_.Name })
+        if ($imageManagementMethods -contains 'GetVirtualDiskChanges') {
             Add-Check -Name 'WMI GetVirtualDiskChanges' -Status PASS -Detail 'Msvm_ImageManagementService.GetVirtualDiskChanges is available.'
         }
         else {

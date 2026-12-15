@@ -13,7 +13,10 @@ Run read-only discovery on the Hyper-V host and record:
 
 ## 2. Baseline
 
-Create an application-consistent RCT reference point when supported. Export the baseline and write migration state. The source remains online.
+Create an RCT reference point using the capture consistency supported for the
+selected guest profile. Application consistency is preferred when supported;
+Linux profiles currently use crash consistency with the nested Hyper-V provider.
+Export the baseline and write migration state. The source remains online.
 
 The baseline reference point becomes the first authoritative sync point.
 

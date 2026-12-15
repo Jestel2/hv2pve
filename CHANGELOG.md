@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixed
+
+- Validate every delta range/hash and payload/target bounds before writing;
+  preserve range/payload pairing for unsorted metadata, handle short writes,
+  and verify destination readback after flushing.
+- Use one shared local/remote delta writer and reject volumes not attached to
+  the selected Proxmox VM. Recheck stopped state after artifact transfer.
+- Require the next pending sequence and matching migration/reference chain;
+  retain cutover phase when registering the final post-shutdown sync and reject
+  stale final-sync attestations.
+- Bind native disk bundles to recorded migration, disk, sequence and references.
+- Close the native payload stream before publishing it on Windows.
+- Require pinned SSH host keys and noninteractive authentication by default.
+
 ### Added
 
 - Staged Hyper-V to Proxmox migration controller and atomic migration-state model.

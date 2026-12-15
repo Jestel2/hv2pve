@@ -13,13 +13,13 @@ jobs:
         with:
           python-version: '3.12'
       - name: Compile Python
-        run: python -m py_compile controller/*.py
+        run: python -m py_compile controller/*.py install/*.py
       - name: Unit tests
         run: python -m unittest discover -s tests -v
       - name: Parse shell scripts
         run: |
           set -e
-          find scripts -type f -name '*.sh' -print0 | xargs -0 -r -n1 bash -n
+          find scripts install -type f -name '*.sh' -print0 | xargs -0 -r -n1 bash -n
 
   powershell:
     runs-on: windows-latest
@@ -45,3 +45,23 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Build native RCT helper
         run: dotnet build native/Hv2Pve.Rct/Hv2Pve.Rct.csproj -c Release
+      - name: Verify native logical-disk hash contracts
+        shell: pwsh
+        run: ./tests/windows/native-hash.ps1 -NativeExecutable ./native/Hv2Pve.Rct/bin/Release/net8.0-windows/Hv2Pve.Rct.exe
+      - name: Smoke-build self-contained release helper
+        shell: pwsh
+        run: |
+          $publishRoot = Join-Path $env:RUNNER_TEMP 'hv2pve-rct-release-smoke'
+          dotnet publish native/Hv2Pve.Rct/Hv2Pve.Rct.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -o $publishRoot
+          if ($LASTEXITCODE -ne 0) { throw "Self-contained publish failed with exit code $LASTEXITCODE" }
+          $helper = Join-Path $publishRoot 'Hv2Pve.Rct.exe'
+          if (-not (Test-Path -LiteralPath $helper)) { throw 'Self-contained helper executable is missing.' }
+          $stream = [IO.File]::OpenRead($helper)
+          try { $signature = @($stream.ReadByte(), $stream.ReadByte()) } finally { $stream.Dispose() }
+          if ($signature[0] -ne 0x4d -or $signature[1] -ne 0x5a) { throw 'Self-contained helper is not a Windows executable.' }
+          Get-FileHash -LiteralPath $helper -Algorithm SHA256 | Format-List

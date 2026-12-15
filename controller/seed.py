@@ -3,11 +3,13 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Any
 
 from process import CommandError, run
 from proxmox import ProxmoxSSH
 from state import MigrationState
+from guests import PROFILES, guest_plan, identify_guest
 
 VIRTUAL_DISK_EXTENSIONS = {".vhd", ".vhdx", ".avhd", ".avhdx"}
 
@@ -50,6 +52,22 @@ def resolve_exported_disks(state: MigrationState, export_root: str | Path | None
     candidates = exported_disk_candidates(root)
     if not candidates:
         raise ValueError(f"no exported VHD/VHDX files found under {root}")
+    # Recovery backup exports may include an unchanged parent whose basename
+    # matches the source plus an AVHDX leaf containing the actual captured
+    # state. Selecting the parent would silently seed an older disk view.
+    # QEMU on the rehearsal host also rejects differencing VHDX images. Require
+    # a standalone export directory produced by Hyper-V chain conversion;
+    # retain the original backup chain separately for receipts and replay.
+    if any(p.suffix.lower() in {".avhd", ".avhdx"} for p in candidates):
+        raise ValueError(
+            "checkpoint chains must be flattened into standalone VHD/VHDX disks "
+            "before destination seeding; do not import a matching parent alone"
+        )
+    if len(candidates) != len(source_disks):
+        raise ValueError(
+            f"one-to-one disk mapping requires exactly {len(source_disks)} exported disks; "
+            f"found {len(candidates)}"
+        )
 
     resolved: list[ExportedDisk] = []
     used: set[Path] = set()
@@ -88,21 +106,22 @@ def resolve_exported_disks(state: MigrationState, export_root: str | Path | None
                 controller_location=_field(disk, "ControllerLocation", "controller_location"),
             )
         )
+    if len(used) != len(candidates):
+        raise ValueError("not every exported disk maps to exactly one source disk")
     return resolved
 
 
-def inspect_guest_os(disk_path: str | Path) -> str:
-    """Best-effort libguestfs inspection. Returns windows, linux, or unknown."""
+def inspect_guest_identity(disk_path: str | Path) -> dict[str, str]:
+    """Read-only libguestfs inspection; unknown/ambiguous roots stay unknown."""
     try:
         result = run(["virt-inspector", "-a", str(disk_path)], timeout=600)
     except (FileNotFoundError, CommandError):
-        return "unknown"
-    text = result.stdout.lower()
-    if "<distro>windows</distro>" in text or "<osinfo>win" in text:
-        return "windows"
-    if "<type>linux</type>" in text or "<distro>ubuntu</distro>" in text or "<distro>rhel" in text:
-        return "linux"
-    return "unknown"
+        return {"family": "unknown", "profile": "unknown"}
+    return identify_guest(result.stdout)
+
+
+def inspect_guest_os(disk_path: str | Path) -> str:
+    return inspect_guest_identity(disk_path)["family"]
 
 
 def seed_destination(
@@ -117,12 +136,26 @@ def seed_destination(
     guest_os: str = "auto",
     staging_root: str = "/var/lib/vz/hv2pve",
     cleanup_on_failure: bool = True,
+    guest_profile: str | None = None,
+    confirmed_guest_checks: set[str] | None = None,
+    destination_name: str | None = None,
 ) -> dict[str, Any]:
     if test_vnet == production_vnet:
         raise ValueError("test_vnet and production_vnet must be different")
     disks = resolve_exported_disks(state, export_root)
     source = state.source
-    name = str(source.get("vm_name") or f"hv2pve-{state.migration_id[:8]}")
+    if guest_os == "auto" and not guest_profile:
+        identity = inspect_guest_identity(disks[0].exported_path)
+        guest_os = identity["family"]
+        if identity["profile"] in PROFILES:
+            guest_profile = identity["profile"]
+    profile_plan = guest_plan(guest_profile, source, confirmed_guest_checks) if guest_profile else None
+    if profile_plan and profile_plan["blockers"]:
+        raise ValueError("guest preparation blocked: " + "; ".join(profile_plan["blockers"]))
+    profile = PROFILES[guest_profile] if guest_profile else None
+    name = str(destination_name or state.destination.get("name") or source.get("vm_name") or f"hv2pve-{state.migration_id[:8]}").strip()
+    if not name or len(name) > 100 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+        raise ValueError("destination name must be 1-100 letters, digits, dots, underscores or hyphens and start with a letter or digit")
     generation = int(source.get("generation") or 2)
     cores = int(source.get("processor_count") or source.get("ProcessorCount") or 2)
     memory_bytes = int(
@@ -138,7 +171,11 @@ def seed_destination(
     if mac and len(mac) == 12 and ":" not in mac:
         mac = ":".join(mac[i:i+2] for i in range(0, 12, 2))
 
-    if guest_os == "auto":
+    if profile:
+        if guest_os not in {"auto", profile.family}:
+            raise ValueError("guest OS conflicts with the selected profile")
+        guest_os = profile.family
+    elif guest_os == "auto":
         guest_os = inspect_guest_os(disks[0].exported_path)
     if guest_os not in {"windows", "linux", "unknown"}:
         raise ValueError("guest_os must be auto, windows, linux, or unknown")
@@ -146,6 +183,8 @@ def seed_destination(
     # it may not have Proxmox VirtIO drivers yet.
     nic_model = "e1000" if guest_os in {"windows", "unknown"} else "virtio"
     disk_bus = "sata" if guest_os in {"windows", "unknown"} else "scsi"
+    if profile:
+        nic_model, disk_bus = profile.nic_model, profile.disk_bus
     if disk_bus == "sata" and len(disks) > 6:
         raise ValueError("compatibility SATA seed supports at most 6 disks; install VirtIO first")
 
@@ -173,13 +212,17 @@ def seed_destination(
             efi_storage=storage,
         )
         created = True
+        if profile and profile.requires_tpm2:
+            pve.add_tpm2(vmid, storage)
         for index, disk in enumerate(disks):
             remote_path = f"{remote_dir}/disk-{index}{disk.exported_path.suffix.lower()}"
             pve.copy_to_host(disk.exported_path, remote_path)
             volume = pve.import_disk(vmid, remote_path, storage)
+            pve.verify_import(vmid, volume, remote_path)
             slot = f"{disk_bus}{index}"
             pve.attach_disk(vmid, slot, volume)
             disk_map[str(index)] = {
+                "disk_id": f"disk{index}",
                 "source_path": disk.source_path,
                 "exported_path": str(disk.exported_path),
                 "volume": volume,
@@ -188,7 +231,9 @@ def seed_destination(
             }
             pve.remove(remote_path)
         pve.set_boot_order(vmid, f"{disk_bus}0")
+        pve.snapshot(vmid, "hv2pve-baseline")
         return {
+            "name": name,
             "proxmox_node": pve.host,
             "proxmox_vmid": vmid,
             "guest_os": guest_os,
@@ -197,6 +242,10 @@ def seed_destination(
             "test_vnet": test_vnet,
             "production_vnet": production_vnet,
             "disk_map": disk_map,
+            "pristine_snapshot": "hv2pve-baseline",
+            "pristine_reference_point": state.sync.get("authoritative_reference_point"),
+            **({"guest_profile": profile.id, "guest_qualification": profile.qualification,
+                "guest_preparation": profile_plan} if profile else {}),
         }
     except Exception:
         if created and cleanup_on_failure:

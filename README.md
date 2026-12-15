@@ -2,12 +2,26 @@
 
 `hv2pve` is a staged Hyper-V to Proxmox VE migration toolkit designed for low-downtime cutovers with a rollback window.
 
+**Deploy the web appliance:** on a fresh Ubuntu Server 24.04 amd64 VM, paste
+this one command to install directly from the public repository:
+
+```bash
+sudo apt-get update && sudo apt-get install -y ca-certificates git && git clone --depth 1 --branch harden-delta-cutover https://github.com/Jestel2/hv2pve.git "$HOME/hv2pve" && sudo bash "$HOME/hv2pve/install/bootstrap-console.sh"
+```
+
+Enter the appliance hostname/IP and allowed operator network when prompted.
+The installer builds the UI and Windows helper, configures HTTPS, then prints
+the URL for creating your operator account. No fork or GitHub login is required.
+See the [complete appliance deployment guide](docs/appliance-deployment.md) for
+VM sizing, certificates, first login, retries and updates. The maintained code
+is on `harden-delta-cutover`; the command selects that branch explicitly.
+
 The project intentionally treats migration as a state machine rather than a one-shot VHDX conversion:
 
 ```text
 LIVE HYPER-V VM
       |
-      +--> RCT reference point / application-consistent baseline
+      +--> RCT reference point / profile-supported baseline capture
       |            |
       |            +--> seed Proxmox destination
       |                       |
@@ -202,6 +216,8 @@ Do all of this first on a disposable test VM.
 
 ## Documentation
 
+- [Appliance deployment: one-command install and GUI setup](docs/appliance-deployment.md)
+- [Task cancellation, local cleanup and storage sizing](docs/task-management.md)
 - [Architecture](docs/architecture.md)
 - [Migration workflow](docs/migration-workflow.md)
 - [Hyper-V RCT design](docs/rct-design.md)
@@ -211,6 +227,7 @@ Do all of this first on a disposable test VM.
 - [Live validation gates](docs/live-validation.md)
 - [Lab validation matrix](docs/lab-validation.md)
 - [Operational runbook](docs/runbook.md)
+- [Production readiness and 300-VM rollout](docs/production-readiness.md)
 
 ## Companion infrastructure
 
@@ -239,4 +256,4 @@ Primary implementation references are Microsoft Hyper-V WMI and Virtual Disk API
 
 ## License
 
-No public license has been selected. The repository is private during development and validation.
+No public license has been selected.
