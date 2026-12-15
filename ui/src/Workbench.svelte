@@ -28,7 +28,16 @@
   let refreshVersion = 0;
   let refreshInFlight:Promise<void>|null=null;
   let activeJobs = $derived((data.jobs||[]).some(j=>['QUEUED','RUNNING'].includes(j.status)));
-  onMount(() => { const timer=setInterval(()=>{if(data.console)refresh().catch(()=>{});},3000);return()=>clearInterval(timer); });
+  onMount(() => {
+    const timer=setInterval(()=>{if(data.console)refresh().catch(()=>{});},3000);
+    const syncSelection = () => {
+      selectedId = new URL(window.location.href).searchParams.get('migration') || '';
+      if (!selectedId) report = null;
+    };
+    window.addEventListener('popstate', syncSelection);
+    syncSelection();
+    return () => { clearInterval(timer); window.removeEventListener('popstate', syncSelection); };
+  });
   function newRequestId() {
     // randomUUID is secure-context-only; getRandomValues also works on the private HTTP LAN origin.
     if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -107,12 +116,18 @@
   }
   function openExistingMigration(migration: WorkspaceData['migrations'][number]) {
     selectedId = migration.id; report = null; creating = false; error = '';
-    message = `Opened the existing ${migration.name} record at ${migration.phase.replaceAll('_',' ').toLowerCase()}. No new job was started.`;
+    const url = new URL(window.location.href);
+    url.searchParams.set('migration', migration.id);
+    window.history.pushState({view:'Migrations', migrationId:migration.id}, '', url);
   }
   async function createMigration() {
     try {
       const result = await request('/api/migrations',{source_id:sourceId,guest_profile:profile||null,destination_name:destinationName.trim()});
-      selectedId=result.id;report=null;creating=false;await refresh();
+      selectedId=result.id;report=null;creating=false;
+      const url = new URL(window.location.href);
+      url.searchParams.set('migration', result.id);
+      window.history.pushState({view:'Migrations', migrationId:result.id}, '', url);
+      await refresh();
       message='Migration record created. No VM operation has been started yet.';
     } catch (e) {
       if (e instanceof RequestError && e.status === 409 && /migration already exists/i.test(e.message)) {
@@ -159,6 +174,12 @@
     try { await operation(); } catch (e) { error = e instanceof Error ? e.message : 'Request failed'; }
     finally { busy = false; }
   }
+  function returnToQueue() {
+    selectedId = ''; report = null; creating = false; message = ''; error = '';
+    const url = new URL(window.location.href);
+    url.searchParams.delete('migration');
+    window.history.pushState({view:'Migrations'}, '', url);
+  }
 </script>
 
 <div class="workbench">
@@ -176,6 +197,7 @@
     </section>
     {#if data.console}<ConsoleSetup {data} {request} {refresh} {run} {submit}/>{/if}
   {:else if view === 'Migrations'}
+    {#if !selected}
     <div class="section-heading"><h2>Migration queue <span>{data.migrations.length}</span></h2><button class="primary" disabled={busy || !data.inventory.sources.length} onclick={() => {const next=!creating;creating=next;destinationNameEdited=false;error='';if(next){sourceId='';profile='';}}}>+ New migration</button></div>
     {#if creating}
       <section class="detail create-panel">
@@ -207,8 +229,9 @@
       </section>
     {/if}
     <div class="toolbar"><label class="search"><span aria-hidden="true">⌕</span><input aria-label="Search controller migrations" placeholder="Search migrations…" bind:value={query}/></label></div>
-    <section class="queue" aria-label="Controller migration queue"><div class="queue-labels"><span>Virtual machine</span><span>Destination</span><span>Stage</span><span>Readiness</span></div>{#each rows as migration}<button class="queue-row" class:selected={selectedId === migration.id} onclick={() => {selectedId=selectedId === migration.id?'':migration.id;report=null;}}><span class="vm-cell"><span class="vm-icon">▱</span><span><strong>{migration.name}</strong><small>{migration.host} · {migration.disk_count} disk(s)</small></span></span><span class="destination">{migration.destination_vmid ? `VM ${migration.destination_vmid}` : (migration.destination_name || 'Not allocated')}</span><span class="stage">{migration.phase.replaceAll('_',' ').toLowerCase()}</span><span class="subtle">{migration.workflow?.completion ? migration.workflow.completion.outcome.replaceAll('_',' ').toLowerCase() : migration.workflow?.title || (migration.validation.baseline_verified ? 'Baseline recorded' : 'Baseline pending')}</span></button>{:else}<div class="empty"><strong>{query ? 'No migrations match' : 'No migration records yet'}</strong><p>{query ? 'Try a different search.' : 'Create a record from the observed source inventory.'}</p></div>{/each}</section>
-    {#if selected}<section class="detail"><div class="detail-heading"><div><div class="eyebrow">MIGRATION DETAILS</div><h2>{selected.name}</h2></div><button class="secondary" disabled={busy} onclick={() => run(async () => {report=await request(`/api/migrations/${selected!.id}/preflight`);})}>Inspect preflight</button></div><div class="workspace-state"><p>{selected.phase.replaceAll('_',' ').toLowerCase()} <span class="note-divider">·</span> Updated {date(selected.updated_at)}</p><div class="state-facts"><span>{selected.processor_count} vCPU</span><span>{selected.memory_startup_bytes / 1073741824} GiB RAM</span><span>Generation {selected.generation}</span><span>{selected.guest_profile || 'Choose before destination creation'}</span></div>{#if selected.storage}<div class="storage-summary" role="status"><strong>Appliance staging</strong><span>{(selected.storage.free_bytes/1073741824).toFixed(1)} GiB free of {(selected.storage.total_bytes/1073741824).toFixed(1)} GiB</span><p class:workspace-error={!selected.storage.passed}>{selected.storage.detail}</p></div>{/if}{#if data.console}<MigrationActions migration={selected} {data} {run} {submit} submission={submissions[selected.id]} requestBusy={busy} {submitting} {connectionError} {sessionExpired} {refresh} {retrySubmission}/>{:else}<p>No destination allocation or execution is performed from this workspace yet.</p>{/if}
+    <section class="queue" aria-label="Controller migration queue"><div class="queue-labels"><span>Virtual machine</span><span>Destination</span><span>Stage</span><span>Readiness</span></div>{#each rows as migration}<button class="queue-row" aria-label={`Open migration ${migration.name}`} onclick={() => openExistingMigration(migration)}><span class="vm-cell"><span class="vm-icon">▱</span><span><strong>{migration.name}</strong><small>{migration.host} · {migration.disk_count} disk(s)</small></span></span><span class="destination">{migration.destination_vmid ? `VM ${migration.destination_vmid}` : (migration.destination_name || 'Not allocated')}</span><span class="stage">{migration.phase.replaceAll('_',' ').toLowerCase()}</span><span class="subtle">{migration.workflow?.completion ? migration.workflow.completion.outcome.replaceAll('_',' ').toLowerCase() : migration.workflow?.title || (migration.validation.baseline_verified ? 'Baseline recorded' : 'Baseline pending')}</span></button>{:else}<div class="empty"><strong>{query ? 'No migrations match' : 'No migration records yet'}</strong><p>{query ? 'Try a different search.' : 'Create a record from the observed source inventory.'}</p></div>{/each}</section>
+    {/if}
+    {#if selected}<div class="migration-detail-nav"><button type="button" class="text-button" onclick={returnToQueue}><span aria-hidden="true">←</span> All migrations</button><span>{selected.name}</span></div><section class="detail migration-detail-page"><div class="detail-heading"><div><div class="eyebrow">MIGRATION DETAILS</div><h2>{selected.name}</h2></div><button class="secondary" disabled={busy} onclick={() => run(async () => {report=await request(`/api/migrations/${selected!.id}/preflight`);})}>Inspect preflight</button></div><div class="workspace-state"><p>{selected.phase.replaceAll('_',' ').toLowerCase()} <span class="note-divider">·</span> Updated {date(selected.updated_at)}</p><div class="state-facts"><span>{selected.processor_count} vCPU</span><span>{selected.memory_startup_bytes / 1073741824} GiB RAM</span><span>Generation {selected.generation}</span><span>{selected.guest_profile || 'Choose before destination creation'}</span></div>{#if selected.storage}<div class="storage-summary" role="status"><strong>Appliance staging</strong><span>{(selected.storage.free_bytes/1073741824).toFixed(1)} GiB free of {(selected.storage.total_bytes/1073741824).toFixed(1)} GiB</span><p class:workspace-error={!selected.storage.passed}>{selected.storage.detail}</p></div>{/if}{#if data.console}<MigrationActions migration={selected} {data} {run} {submit} submission={submissions[selected.id]} requestBusy={busy} {submitting} {connectionError} {sessionExpired} {refresh} {retrySubmission}/>{:else}<p>No destination allocation or execution is performed from this workspace yet.</p>{/if}
       {#if report}<div class="preflight-report"><h3>Preflight report</h3>{#each report.checks as check}<div class="gate"><span class:passed={check.passed} class="gate-icon">{check.passed?'✓':'—'}</span><div><strong>{check.name}</strong><p>{check.detail}</p></div><span class="subtle">{check.passed?'Passed':'Blocked'}</span></div>{/each}{#if report.guest_preparation}<h3 class="preparation-title">{report.guest_preparation.profile.name} preparation</h3>{#each report.guest_preparation.blockers as blocker}<p>{blocker}</p>{/each}{/if}<p class="preflight-note">{report.note}</p></div>{/if}
       {#if data.console}<TaskCleanup migration={selected} jobs={(data.jobs||[]).filter(j=>j.migration_id===selected!.id)} busy={busy||submitting} {request} {run} {refresh}/>{/if}
       <details class="flow-details"><summary>State history</summary>{#each selected.history as event}<p class="history-line">{event.event.replaceAll('_',' ')} <small>{date(event.at)}</small></p>{/each}</details></div></section>{/if}
