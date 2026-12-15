@@ -9,7 +9,7 @@
   let policy=$state('pause');
   let scope=$state('isolated-rehearsal');
   let consistency=$state('');
-  let confirmation=$state('');
+  let sourceConfirmed=$state(false);
   let checks=$state<string[]>([]);
   let formKey='';
   let plan=$derived(job?.guided);
@@ -25,26 +25,26 @@
   let required=$derived(gate?gates[gate]?.checks||[]:preparation?(profile?.checks||[]).map(c=>[c,c.replaceAll('-',' ')]):[]);
   $effect(()=>{
     const key=`${migration.id}:${job?.id}:${plan?.cursor}`;
-    if(key!==formKey){formKey=key;checks=[];confirmation='';}
+    if(key!==formKey){formKey=key;checks=[];sourceConfirmed=false;}
   });
-  function start(){return act('start-run',{confirm:confirmation,cutover_policy:policy,scope,...(migration.phase==='DISCOVERED'?{consistency}:{}),checks});}
+  function start(){return act('start-run',{confirm:migration.name,cutover_policy:policy,scope,...(migration.phase==='DISCOVERED'?{consistency}:{}),checks});}
   function proceed(){return act('continue-run',{confirm:migration.name,run_id:job!.id,gate,checks});}
 </script>
 
 {#if !job}
   <div class="guided-setup">
-    <h4>{migration.phase==='DISCOVERED'?'Start a guided migration':'Continue as a guided migration'}</h4>
-    <p>Choose how far the run may go. The server handles each stage and pauses when it needs your guest checks. You can close this tab while it works.</p>
-    {#if migration.phase!=='DISCOVERED'}<p class="flow-caption">Existing baseline, destination and completed work are retained.</p>{/if}
-    <label>Before source downtime<select aria-label="Downtime policy" bind:value={policy}><option value="pause">Pause and ask before source downtime</option><option value="automatic">Authorize downtime and automatic cutover at Start</option></select></label>
-    <p class="flow-caption">{policy==='automatic'?'Start authorizes source shutdown, final synchronization and destination activation after guest checks pass.':'The run prepares and tests the destination, then waits for one cutover approval.'}</p>
-    <label>Network scope<select aria-label="Guided network scope" bind:value={scope}><option value="isolated-rehearsal">Isolated migration run</option><option value="production" disabled={!migration.workflow?.production_qualified}>Production migration{!migration.workflow?.production_qualified?' — qualification required':''}</option></select></label>
-    <p class="flow-caption">The run finishes with the destination active on {migration.workflow?.cutover_network||'the configured cutover network'} and the source off. Recovery material remains retained.</p>
-    {#if migration.phase==='DISCOVERED'}<label>Baseline consistency<select aria-label="Guided capture consistency" bind:value={consistency}><option value="" disabled>Choose consistency</option><option value="ApplicationConsistent">Application consistent</option><option value="CrashConsistent">Crash consistent</option></select></label>{/if}
-    {#if migration.phase!=='DISCOVERED'}<p class="flow-caption">The existing baseline is reused. Its recorded consistency is not changed.</p>{/if}
-    {#if required.length}<fieldset class="checkpoint-checks"><legend>Source preparation</legend>{#each required as [id,text]}<label><input type="checkbox" value={id} bind:group={checks}/>{text}</label>{/each}</fieldset>{/if}
-    <label class="confirm-name">Confirm source name<input aria-label="Confirm guided migration source" bind:value={confirmation} placeholder={migration.name} autocomplete="off"/></label>
-    <button class="primary" disabled={disabled||!profile||(migration.phase==='DISCOVERED'&&!consistency)||confirmation!==migration.name||checks.length!==required.length} onclick={start}>{migration.phase==='DISCOVERED'?'Start migration':'Start guided continuation'}</button>
+    <div class="guided-setup-heading"><h4>{migration.phase==='DISCOVERED'?'Guided migration':'Guided continuation'}</h4>
+      <p>The appliance runs each mechanical step in order. Confirm source preparation here, then verify the guest or approve downtime when prompted. You can leave this page while it works.</p>
+    </div>
+    {#if migration.phase==='DISCOVERED'}<label>Baseline consistency<select aria-label="Guided capture consistency" bind:value={consistency}><option value="" disabled>Choose consistency</option><option value="ApplicationConsistent">Application consistent</option><option value="CrashConsistent">Crash consistent</option></select></label><p class="flow-caption">Crash consistency does not prove application quiescence. A failed application-consistent capture will pause for your decision.</p>{:else}<p class="flow-caption">The existing baseline, destination and completed work are retained.</p>{/if}
+    {#if required.length}<fieldset class="checkpoint-checks"><legend>Source preparation · {checks.length} of {required.length} confirmed</legend>{#each required as [id,text]}<label><input type="checkbox" value={id} bind:group={checks}/>{text}</label>{/each}</fieldset>{/if}
+    <details class="flow-details guided-run-options"><summary>Run options · {scope==='isolated-rehearsal'?'Isolated rehearsal':'Production'} · {policy==='pause'?'pause before downtime':'authorize downtime at start'}</summary>
+      <label>Network scope<select aria-label="Guided network scope" bind:value={scope}><option value="isolated-rehearsal">Isolated rehearsal</option><option value="production" disabled={!migration.workflow?.production_qualified}>Production migration{!migration.workflow?.production_qualified?' — qualification required':''}</option></select></label>
+      <label>Source downtime<select aria-label="Downtime policy" bind:value={policy}><option value="pause">Ask before source downtime</option><option value="automatic">Authorize downtime at start</option></select></label>
+      <p class="flow-caption">Isolated rehearsal keeps the destination off the production network. Automatic downtime authorizes source shutdown, final synchronization and activation after your guest checks pass.</p>
+    </details>
+    <label class="checkpoint-label guided-source-confirm"><input type="checkbox" bind:checked={sourceConfirmed}/><span>I reviewed this run for <strong>{migration.name}</strong> on {migration.host}.</span></label>
+    <button class="primary" disabled={disabled||!profile||(migration.phase==='DISCOVERED'&&!consistency)||!sourceConfirmed||checks.length!==required.length} onclick={start}>{migration.phase==='DISCOVERED'?'Start guided migration':'Continue guided migration'}</button>
   </div>
 {:else if job.status==='WAITING' && gate}
   <div class="guided-checkpoint">

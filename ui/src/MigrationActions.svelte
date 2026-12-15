@@ -25,9 +25,13 @@
   let driverIso = $state('');
   let catalog = $state('');
   let retainWrites = $state(false);
+  let evidenceOpen = $state(false);
+  let lastPreflightId = '';
   let now = $state(Date.now());
   let formKey = '';
   let w = $derived(migration.workflow);
+  let completedStages = $derived((w?.steps || []).filter(step => step.status === 'complete').length);
+  let currentStage = $derived((w?.steps || []).find(step => step.status === 'current')?.label);
   let windows = $derived((migration.guest_profile || '').startsWith('windows'));
   let jobs = $derived((data.jobs || []).filter(j => j.migration_id === migration.id));
   let guided = $derived(jobs.find(j=>j.guided && j.status!=='CANCELLED'));
@@ -45,7 +49,9 @@
   let elapsed = $derived(activeJob ? Math.max(0, Math.floor((now - Date.parse(activeJob.started_at || activeJob.created_at)) / 1000)) : 0);
   let title = $derived(activeJob?.stage || (recovery ? (rejection ? 'Choose how to recover this capture' : recovery.source_terminal_failure ? 'Capture failed' : 'Inspect before continuing') : w?.title || 'Migration operations'));
   let status = $derived(submission?.state==='sending' ? 'Sending request' : connectionError || sessionExpired ? 'Status unavailable' : submission?.state==='uncertain' ? 'Check submission' : guided?.status==='WAITING' ? 'Waiting for your verification' : activeJob ? (activeJob.status==='QUEUED'?'Queued':'Running') : recovery ? 'Blocked' : ['CLOSED', 'ROLLED_BACK', 'CUTOVER_COMPLETE'].includes(migration.phase) ? 'Complete' : 'Waiting for your action');
-  let preflight = $derived(jobs.find(j => j.action === 'preflight' && j.status === 'SUCCEEDED')?.result);
+  let preflightJob = $derived(jobs.find(j => j.action === 'preflight' && j.status === 'SUCCEEDED'));
+  let preflight = $derived(preflightJob?.result);
+  let preflightSummary = $derived(preflight ? `Last live preflight · ${preflight.checks.filter((check:any) => check.passed).length}/${preflight.checks.length} passed` : 'No preflight report');
   const cutoverChecks = [
     ['source-normal', 'The source has completed setup and ordinary sign-in.'],
     ['destination-signin', 'The latest isolated destination reaches ordinary sign-in and preserves the source identity.'],
@@ -68,6 +74,16 @@
       consistency = rejectedBaseline ? '' : 'ApplicationConsistent'; selectedProfile = migration.guest_profile || '';
     }
   });
+  // Passing checks stay out of the way; a failed check opens the details so the
+  // operator sees the blocker without having to hunt through the diagnostics.
+  // Do this only for a new preflight receipt so polling does not fight the user
+  // when they choose to inspect a passing report.
+  $effect(() => {
+    if (preflightJob && preflight && preflightJob.id !== lastPreflightId) {
+      lastPreflightId = preflightJob.id;
+      evidenceOpen = preflight.checks.some((check:any) => !check.passed);
+    }
+  });
   onMount(() => { const timer = setInterval(() => now = Date.now(), 1000); return () => clearInterval(timer); });
   function act(action: string, extra: object = {}) { return run(async () => { await submit(action, migration.id, extra); }); }
   function confirmed(action: string, extra: object = {}) { return act(action, { confirm, ...extra }); }
@@ -76,14 +92,20 @@
 
 <div class="migration-flow">
   {#if w}
-    <ol class="phase-track" aria-label="Migration phases">
-      {#each w.steps as step, index}
-        <li class:done={step.status === 'complete'} class:current={step.status === 'current'} class:skipped={step.status === 'not-run'} aria-current={step.status === 'current' ? 'step' : undefined}>
-          <span class="phase-number" aria-hidden="true">{step.status === 'complete' ? '✓' : index + 1}</span>
-          <span>{step.label}<small>{step.status === 'complete' ? 'Verified' : step.status === 'not-run' ? 'Not run' : step.status === 'current' ? 'Current phase' : 'Upcoming'}</small></span>
-        </li>
-      {/each}
-    </ol>
+    <section class="phase-overview" aria-label="Migration progress">
+      <div class="phase-overview-heading"><strong>{w.completion || ['CLOSED', 'ROLLED_BACK', 'CUTOVER_COMPLETE'].includes(migration.phase) ? 'Migration complete' : currentStage || 'Ready to start'}</strong><span>{completedStages} of {w.steps.length} stages</span></div>
+      <progress max={Math.max(w.steps.length, 1)} value={completedStages} aria-label="Completed migration stages"></progress>
+      <details class="flow-details phase-details"><summary>View all migration stages</summary>
+        <ol class="phase-track" aria-label="Migration phases">
+          {#each w.steps as step, index}
+            <li class:done={step.status === 'complete'} class:current={step.status === 'current'} class:skipped={step.status === 'not-run'} aria-current={step.status === 'current' ? 'step' : undefined}>
+              <span class="phase-number" aria-hidden="true">{step.status === 'complete' ? '✓' : index + 1}</span>
+              <span>{step.label}<small>{step.status === 'complete' ? 'Verified' : step.status === 'not-run' ? 'Not run' : step.status === 'current' ? 'Current phase' : 'Upcoming'}</small></span>
+            </li>
+          {/each}
+        </ol>
+      </details>
+    </section>
   {/if}
   <section class="current-operation" aria-label="Current migration phase" aria-busy={submission?.state==='sending'}>
     <div class="operation-heading"><div><div class="eyebrow">{w?.scope === 'production' ? 'PRODUCTION MIGRATION' : 'STAGED MIGRATION'}</div><h3>{title}</h3></div><span class="flow-status" class:running={Boolean(activeJob)} class:blocked class:complete={status === 'Complete'}>{status}</span></div>
@@ -138,7 +160,7 @@
     </details>
   {/if}
   {#if w?.legacy_rehearsal_available && !w.completion}<details class="flow-details"><summary>Reconcile completed lab evidence</summary><p>Import the retained matching rehearsal receipt after checking its disk proof, snapshots and live closing state. This grants no production qualification.</p><label class="confirm-name">Confirm source name<input aria-label="Confirm rehearsal import" bind:value={confirm} placeholder={migration.name} autocomplete="off"/></label><button class="secondary" disabled={disabled || !named} onclick={() => confirmed('import-rehearsal')}>Import verified rehearsal result</button></details>{/if}
-  <details class="flow-details"><summary>Evidence & live inspection</summary><div class="flow-actions"><button class="secondary" disabled={globallyBusy} onclick={() => act('preflight')}>Run live preflight</button><button class="secondary" disabled={globallyBusy} onclick={() => act('inspect-workflow')}>Inspect current VM state</button></div>
+  <details class="flow-details evidence-details" bind:open={evidenceOpen}><summary>Diagnostics & run history <span class="detail-state">{preflightSummary} · {jobs.length} jobs</span></summary><div class="flow-actions"><button class="secondary" disabled={globallyBusy} onclick={() => act('preflight')}>Run live preflight</button><button class="secondary" disabled={globallyBusy} onclick={() => act('inspect-workflow')}>Inspect current VM state</button></div>
     {#if preflight}<div class="preflight-report">{#each preflight.checks as check}<div class="gate"><span class:passed={check.passed} class="gate-icon">{check.passed ? '✓' : '—'}</span><div><strong>{check.name}</strong><p>{check.detail}</p></div></div>{/each}</div>{/if}
     {#if w?.completion}<p><strong>{w.completion.outcome.replaceAll('_', ' ')}</strong> · {w.completion.scope} · {date(w.completion.completed_at)}</p>{/if}
     {#each Object.entries(w?.checkpoints || {}) as [name, checkpoint]}<p class="checkpoint-record"><span>{checkpoint.passed === false ? '—' : '✓'} {name.replaceAll('-', ' ')}{checkpoint.passed === false ? ' · Needs attention' : ''}</span><time>{date(checkpoint.at)}</time></p>{/each}

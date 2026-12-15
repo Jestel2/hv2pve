@@ -66,6 +66,9 @@ try {
   });
   await page.goto(origin);await page.locator('.queue-row').first().click();
   await page.getByRole('button',{name:'Advanced stage controls',exact:true}).click();
+  assert.equal(await page.locator('.phase-details').evaluate(element=>element.open),false);
+  const phaseDetails=page.locator('.phase-details');
+  if(!(await phaseDetails.evaluate(element=>element.open)))await phaseDetails.locator('summary').click();
   await page.getByRole('list',{name:'Migration phases'}).waitFor();
   await page.getByText('Prepare cutover',{exact:true}).click();
   assert.equal(await page.getByRole('button',{name:'Authorize staged cutover'}).isDisabled(),true);
@@ -109,6 +112,7 @@ try {
   await page.getByRole('heading',{name:'Migration closed',exact:true}).waitFor();
   const reportLink=page.getByRole('link',{name:'Download migration report'});
   assert.equal(await reportLink.getAttribute('href'),`/api/migrations/${migration.id}/report`);
+  if(!(await phaseDetails.evaluate(element=>element.open)))await phaseDetails.locator('summary').click();
   assert.equal(await page.getByRole('list',{name:'Migration phases'}).locator('li').count(),8);
   assert.deepEqual(requests.map(r=>r.action),['authorize-cutover','stop-source','final-sync','activate-destination','inspect-guest','record-cutover','begin-rollback','restart-source','record-rollback','close-migration']);
   await page.getByRole('switch',{name:'Dark mode'}).click();
