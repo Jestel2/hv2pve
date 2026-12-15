@@ -10,6 +10,19 @@
   let password = $state('');
   let loginBusy = $state(false);
   let loginError = $state('');
+  function navigateWorkspace(nextView: string) {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('migration');
+    window.history.pushState({view:nextView}, '', url);
+    view = nextView;
+    query = '';
+    window.dispatchEvent(new PopStateEvent('popstate', {state:window.history.state}));
+  }
+  function syncNavigation(event: PopStateEvent) {
+    const url = new URL(window.location.href);
+    view = url.searchParams.has('migration') ? 'Migrations' : (event.state?.view || 'Migrations');
+    query = '';
+  }
   async function loadWorkspace() {
     const response = await fetch('/api/workspace');
     if (response.ok) {
@@ -43,6 +56,8 @@
   }
   const demoMode = location.protocol === 'file:' || new URLSearchParams(location.search).get('demo') === '1';
   onMount(async () => {
+    window.addEventListener('popstate', syncNavigation);
+    if (new URL(window.location.href).searchParams.has('migration')) view = 'Migrations';
     if (demoMode) { snapshot = demo; selectedCapture = demo.validation.captures.length - 1; return; }
     try {
       const session = await fetch('/api/session');
@@ -86,11 +101,11 @@
 {:else}
 <div class="shell">
   <aside class="sidebar">
-    <button class="brand" onclick={() => view = 'Migrations'} aria-label="HV2PVE home"><span class="brand-symbol">H<span>→</span>P</span><span>HV2PVE</span></button>
+    <button class="brand" onclick={() => navigateWorkspace('Migrations')} aria-label="HV2PVE home"><span class="brand-symbol">H<span>→</span>P</span><span>HV2PVE</span></button>
     <div class="workspace"><span class="workspace-icon">N</span><div>{workspace?.environment.name || snapshot?.environment.name || 'Environment'}<small>{workspace?.environment.description || snapshot?.environment.description || 'Not configured'}</small></div><span class="chevron">⌄</span></div>
     <nav aria-label="Main navigation">
       {#each [['Migrations', '⇄'], ['Infrastructure', '▤'], ['Validation', '✓'], ['Environment', '⚙']].filter(([label]) => label !== 'Environment' || workspace) as [label, icon]}
-        <button class:active={view === label} onclick={() => { view = label; query = ''; }} aria-current={view === label ? 'page' : undefined}><span class="nav-icon" aria-hidden="true">{icon}</span>{label}{#if label === 'Migrations'}<span class="count" aria-hidden="true">{workspace?.migrations.length ?? 1}</span>{/if}</button>
+        <button class:active={view === label} onclick={() => navigateWorkspace(label)} aria-current={view === label ? 'page' : undefined}><span class="nav-icon" aria-hidden="true">{icon}</span>{label}{#if label === 'Migrations'}<span class="count" aria-hidden="true">{workspace?.migrations.length ?? 1}</span>{/if}</button>
       {/each}
     </nav>
     <div class="sidebar-bottom"><span class="small-dot"></span>{workspace ? 'Controller workspace' : 'Read-only preview'}<small>{workspace ? (workspace.console ? 'Authenticated operator' : 'Local records · execution unavailable') : 'Migration controls are unavailable'}</small></div>
@@ -100,7 +115,7 @@
     <header class="topbar"><span>Workspace <span class="slash">/</span> <strong>{view}</strong></span><div class="topbar-actions">{#if workspace?.console}<button class="text-button" onclick={async () => {await fetch('/api/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});workspace=null;needsLogin=true;commissioning=false;}}>Sign out</button>{/if}<span class="snapshot-label"><span class="small-dot"></span>{workspace ? 'Controller workspace' : snapshot ? (demoMode ? 'Demo · synthetic data' : 'Saved receipt') : 'Not connected'}</span><button class="theme-toggle" role="switch" aria-label="Dark mode" aria-checked={darkMode} title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'} onclick={toggleTheme}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{#if darkMode}<path d="M20.5 13.2A8.5 8.5 0 0 1 10.8 3.5 8.5 8.5 0 1 0 20.5 13.2Z" />{:else}<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />{/if}</svg><span>{darkMode ? 'Dark' : 'Light'}</span></button></div></header>
     <main>
       <div class="page-heading"><div><div class="eyebrow">HYPER-V → PROXMOX</div><h1>{view}</h1><p>{view === 'Migrations' ? 'A clear path from source to verified destination.' : view === 'Infrastructure' ? 'Observed source and destination systems.' : view === 'Environment' ? 'Configure source, storage and isolated networks.' : 'Evidence first. Production readiness comes next.'}</p></div><button class="secondary export" disabled={!snapshot} onclick={downloadReceipt}><span>↓</span> Export receipt</button></div>
-      {#if workspace}<Workbench data={workspace} {view} onupdate={value => workspace=value} onnavigate={value => view=value} />{:else}
+      {#if workspace}<Workbench data={workspace} {view} onupdate={value => workspace=value} onnavigate={navigateWorkspace} />{:else}
       {#if snapshot}
       <div class="snapshot-note"><span>{demoMode ? 'Demonstration' : 'Saved observation'}</span><span>{demoMode ? 'Synthetic examples only — no real environment or verification results.' : checked + ' UTC · Saved evidence; no live polling'}</span></div>
 
