@@ -49,6 +49,7 @@ try {
   assert.equal((await fetch(origin+'/api/migrations',{method:'POST',headers:{'Content-Type':'application/json',Origin:origin},body:JSON.stringify({source_id:'source-2',destination_name:'already-taken'})})).status,409);
   assert.equal((await fetch(origin+'/api/migrations',{method:'POST',headers:{'Content-Type':'application/json',Origin:origin},body:JSON.stringify({source_id:'source-2',destination_name:'bad name'})})).status,400);
   assert.equal((await (await fetch(origin+'/api/workspace')).json()).migrations.length,1);
+  assert.equal(new URL(page.url()).searchParams.get('migration'),data.migrations[0].id);
   await page.reload();await page.getByRole('heading',{name:'functional-guest-custom',exact:true}).waitFor();
   assert.equal(new URL(page.url()).searchParams.get('migration'),data.migrations[0].id);
   assert.equal(await page.locator('.queue').count(),0);

@@ -31,8 +31,7 @@
   onMount(() => {
     const timer=setInterval(()=>{if(data.console)refresh().catch(()=>{});},3000);
     const syncSelection = () => {
-      const id = new URL(window.location.href).searchParams.get('migration');
-      selectedId = id && data.migrations.some(item => item.id === id) ? id : '';
+      selectedId = new URL(window.location.href).searchParams.get('migration') || '';
       if (!selectedId) report = null;
     };
     window.addEventListener('popstate', syncSelection);
